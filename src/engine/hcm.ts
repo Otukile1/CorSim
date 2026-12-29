@@ -1,10 +1,13 @@
 import { VEHICLE_CLASSES, VEHICLE_CLASS_LIST } from '../data/presets';
+import { getLaneAllowedMovements } from './geometry';
+import { getRoadLaneLayout } from './world';
 import {
   ApproachDirection,
   ApproachHCMResult,
   ControlType,
   IntersectionHCMResult,
   IntersectionNode,
+  LaneLOSResult,
   LOSGrade,
   RoadSegment,
   SignalPlan,
@@ -30,6 +33,189 @@ export function delayToLOS(delaySec: number, controlType: ControlType): LOSGrade
   if (delaySec <= 35) return 'D';
   if (delaySec <= 50) return 'E';
   return 'F';
+}
+
+function lerpHex(hexA: string, hexB: string, t: number): string {
+  const c = Math.max(0, Math.min(1, t));
+  const a = parseInt(hexA.slice(1), 16);
+  const b = parseInt(hexB.slice(1), 16);
+  const ar = (a >> 16) & 255;
+  const ag = (a >> 8) & 255;
+  const ab = a & 255;
+  const br = (b >> 16) & 255;
+  const bg = (b >> 8) & 255;
+  const bb = b & 255;
+  const r = Math.round(ar + (br - ar) * c);
+  const g = Math.round(ag + (bg - ag) * c);
+  const bl = Math.round(ab + (bb - ab) * c);
+  return `#${((1 << 24) + (r << 16) + (g << 8) + bl).toString(16).slice(1)}`;
+}
+
+/**
+ * Smooth variable LOS color interpolated across HCM A-F delay thresholds.
+ */
+export function delayToLOSColor(delaySec: number, controlType: ControlType): string {
+  const d = Math.max(0, delaySec);
+  const stops: [number, string][] =
+    controlType === 'signal' || controlType === 'actuated'
+      ? [
+          [0, '#15803d'],   // Deep green (A)
+          [10, '#22c55e'],  // A/B boundary
+          [20, '#84cc16'],  // B/C boundary
+          [35, '#eab308'],  // C/D boundary
+          [55, '#f97316'],  // D/E boundary
+          [80, '#dc2626'],  // E/F boundary
+          [110, '#9f1239'], // Severe F
+        ]
+      : [
+          [0, '#15803d'],
+          [10, '#22c55e'],
+          [15, '#84cc16'],
+          [25, '#eab308'],
+          [35, '#f97316'],
+          [50, '#dc2626'],
+          [75, '#9f1239'],
+        ];
+  if (d <= stops[0][0]) return stops[0][1];
+  for (let i = 1; i < stops.length; i++) {
+    const [d0, c0] = stops[i - 1];
+    const [d1, c1] = stops[i];
+    if (d <= d1) {
+      return lerpHex(c0, c1, (d - d0) / Math.max(0.001, d1 - d0));
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+export interface LiveLaneMetrics {
+  vehCount: number;
+  queueVeh: number;
+  avgSpeedKmh: number;
+  avgDelay: number;
+}
+
+/**
+ * Compute variable per-lane Level of Service results across every road and direction.
+ */
+export function computeLaneLOSMap(
+  network: TrafficNetwork,
+  intersections: IntersectionHCMResult[],
+  liveLaneMetrics: Record<string, LiveLaneMetrics>,
+): Record<string, LaneLOSResult> {
+  const nodeMap = new Map(network.nodes.map((n) => [n.id, n]));
+  const approachMap = new Map<string, ApproachHCMResult>();
+  const interCtrlMap = new Map<string, ControlType>();
+  for (const inter of intersections) {
+    interCtrlMap.set(inter.nodeId, inter.controlType);
+    for (const a of inter.approaches) {
+      approachMap.set(`${a.nodeId}:${a.roadId}`, a);
+    }
+  }
+
+  const out: Record<string, LaneLOSResult> = {};
+
+  for (const road of network.roads) {
+    for (const dir of ['forward', 'backward'] as const) {
+      const targetNodeId = dir === 'forward' ? road.toNodeId : road.fromNodeId;
+      const targetNode = nodeMap.get(targetNodeId);
+      const ctrlType: ControlType = targetNode?.controlType ?? 'external';
+      const approach = approachMap.get(`${targetNodeId}:${road.id}`);
+      const layout = getRoadLaneLayout(road, dir);
+      const nLanes = layout.entries.length;
+      const turnSplit = dir === 'forward' ? road.turnSplitForward : road.turnSplitBackward;
+      const speedLimit = Math.max(20, road.speedLimitKmh || 50);
+
+      // Compute directional base delay (if heading to external exit node, derive from free-flow speed/volume)
+      const baseVol = (dir === 'forward' ? road.volumeForward : road.volumeBackward) * network.demandMultiplier;
+      const baseCap = Math.max(300, nLanes * 1800);
+      const extVC = baseVol / baseCap;
+      const baseDelay = approach ? approach.controlDelay : Math.max(1.5, extVC * 16 + 2.0);
+      const baseVC = approach ? approach.vcRatio : extVC;
+      const effectiveCtrl: ControlType = ctrlType === 'external' ? 'signal' : ctrlType;
+
+      for (const entry of layout.entries) {
+        const l = entry.index;
+        const key = `${road.id}:${dir}:${l}`;
+        const laneCtrl = entry.config.control ?? 'open';
+        const live = liveLaneMetrics[key];
+
+        if (laneCtrl === 'closed') {
+          out[key] = {
+            roadId: road.id,
+            direction: dir,
+            laneIndex: l,
+            controlDelay: 0,
+            vcRatio: 0,
+            los: 'A',
+            color: '#64748b',
+            liveQueueVeh: live?.queueVeh ?? 0,
+            liveAvgSpeedKmh: live?.avgSpeedKmh ?? 0,
+            isClosed: true,
+          };
+          continue;
+        }
+
+        // Factor 1: movement-specific demand & lane utilization weighting
+        const allowed = getLaneAllowedMovements(road, dir, l, network.handedness);
+        const hasL = allowed.includes('L');
+        const hasT = allowed.includes('T');
+        const hasR = allowed.includes('R');
+        let movementFactor = 1.0;
+
+        if (hasL && !hasT && !hasR) {
+          // Dedicated left-turn lane: reflects left split pressure & turning friction
+          const leftShare = Math.max(0.08, (turnSplit.left || 15) / 100);
+          movementFactor = network.handedness === 'RHD'
+            ? 0.78 + leftShare * 1.15
+            : 0.55 + leftShare * 0.75;
+        } else if (hasR && !hasT && !hasL) {
+          // Dedicated right-turn lane
+          const rightShare = Math.max(0.08, (turnSplit.right || 15) / 100);
+          movementFactor = network.handedness === 'RHD'
+            ? 0.52 + rightShare * 0.72
+            : 0.76 + rightShare * 1.1;
+        } else if (hasT && nLanes > 1) {
+          // Slight realistic lane utilization spread across multi-lane approaches
+          const posFactor = l === 0 ? 1.08 : l === nLanes - 1 ? 0.90 : 1.02;
+          movementFactor = posFactor;
+        }
+
+        // Factor 2: lane control type modifier (bus/bike/HOV lanes usually freer flow)
+        if (laneCtrl === 'bus_only' || laneCtrl === 'bike') movementFactor *= 0.55;
+        else if (laneCtrl === 'hov') movementFactor *= 0.72;
+        else if (laneCtrl === 'stop') movementFactor = Math.max(movementFactor, 1.15);
+
+        // Compute lane HCM estimate
+        let laneDelay = baseDelay * movementFactor;
+        let laneVC = baseVC * movementFactor;
+
+        // Factor 3: blend live simulation lane delay / speed drop / queue pressure
+        if (live && live.vehCount > 0) {
+          const laneSpeedLimit = entry.config.speedLimitKmh ?? speedLimit;
+          const speedRatio = Math.max(0, Math.min(1, live.avgSpeedKmh / Math.max(10, laneSpeedLimit)));
+          const liveCongestionDelay = (1 - speedRatio) * 52 + live.queueVeh * 5.2;
+          const liveEst = Math.max(live.avgDelay, liveCongestionDelay);
+          laneDelay = laneDelay * 0.55 + liveEst * 0.45;
+          laneVC = Math.max(0.05, laneVC * 0.65 + (1 - speedRatio) * 0.55 + live.queueVeh * 0.08);
+        }
+
+        laneDelay = Math.max(0, Math.min(140, laneDelay));
+        out[key] = {
+          roadId: road.id,
+          direction: dir,
+          laneIndex: l,
+          controlDelay: Math.round(laneDelay * 10) / 10,
+          vcRatio: Math.round(laneVC * 100) / 100,
+          los: delayToLOS(laneDelay, effectiveCtrl),
+          color: delayToLOSColor(laneDelay, effectiveCtrl),
+          liveQueueVeh: live?.queueVeh ?? 0,
+          liveAvgSpeedKmh: live?.avgSpeedKmh ?? 0,
+        };
+      }
+    }
+  }
+
+  return out;
 }
 
 export function computeHeavyVehiclePct(network: TrafficNetwork): number {

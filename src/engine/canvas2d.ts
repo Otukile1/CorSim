@@ -27,6 +27,7 @@ import {
   SelectionTarget,
   SignalCode,
   SimulationSnapshot,
+  SiteDisplayMode,
   StreetAsset,
   TimeOfDay,
   TrafficIsland,
@@ -41,17 +42,21 @@ export interface Camera2D {
 
 export interface Render2DOptions {
   showLabels: boolean;
+  showStreetNames?: boolean;
   showSignals: boolean;
   showArrows: boolean;
   showQueueBars: boolean;
   showGrid: boolean;
   showConflicts?: boolean;
   showErrors?: boolean;
+  losMode?: boolean;
+  siteDisplayMode?: SiteDisplayMode;
   selection: SelectionTarget | null;
   hoverRoadId: string | null;
   hoverNodeId: string | null;
   hoverErrorId?: string | null;
   roadDraftFromId: string | null;
+  pendingRoadName?: string;
   cursorWorld: { x: number; z: number } | null;
   activeTool: string;
   riverDraftPoints?: { x: number; z: number }[];
@@ -71,6 +76,8 @@ export function render2DScene(
   const isNight = timeOfDay === 'night';
   const isDusk = timeOfDay === 'dusk';
   const standard: RoadStandard = network.standard ?? 'SADC';
+  const displayMode: SiteDisplayMode = opts.siteDisplayMode ?? (opts.losMode ? 'los' : 'off');
+  const hideVehicles = displayMode !== 'off';
 
   // 1. Background drafting field (day / dusk / night)
   ctx.fillStyle = isNight ? '#0a0f1d' : isDusk ? '#1f293b' : '#edf1f5';
@@ -154,9 +161,26 @@ export function render2DScene(
     drawRoadSurface(ctx, geom, opts.hoverRoadId === geom.road.id, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, isNight);
   }
 
+  // 5b. SIDRA / Per-lane Display Fill (replaces vehicles when any display mode is active)
+  if (displayMode !== 'off' && snapshot.laneLOS) {
+    for (const geom of geoms.values()) {
+      drawSiteDisplayOverlay2D(ctx, geom, snapshot, displayMode, px);
+    }
+  }
+
   // 6. Road markings (SADC/MUTCD colors, lane dashes, stop bars, crosswalks, turn arrows)
   for (const geom of geoms.values()) {
-    drawRoadMarkings(ctx, geom, network.handedness, standard, opts.showArrows, px, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id);
+    drawRoadMarkings(ctx, geom, network.handedness, standard, opts.showArrows, px, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, hideVehicles);
+  }
+
+  // 6b. SIDRA Display Lane/Approach/Flow/Util/Demand badges on top of markings
+  if (displayMode !== 'off' && snapshot.laneLOS) {
+    for (const geom of geoms.values()) {
+      drawSiteDisplayBadges2D(ctx, geom, snapshot, displayMode, cam.zoom);
+    }
+    if (displayMode === 'movement' || displayMode === 'movement_flows') {
+      drawMovementDisplays2D(ctx, sim, snapshot, displayMode, cam.zoom);
+    }
   }
 
   // 7. Medians (painted, raised, landscaped, TWLTL)
@@ -186,8 +210,8 @@ export function render2DScene(
     drawTrafficIsland(ctx, island, opts.selection?.kind === 'island' && opts.selection.id === island.id, px);
   }
 
-  // 11. Live Queue Heatmap Bars (optional)
-  if (opts.showQueueBars) {
+  // 11. Live Queue Heatmap Bars (hidden in display mode)
+  if (opts.showQueueBars && !hideVehicles) {
     drawQueueBars(ctx, sim);
   }
 
@@ -215,22 +239,24 @@ export function render2DScene(
     if (animal.species !== 'bird') drawAnimal2D(ctx, animal);
   }
 
-  // 12. Vehicles (sorted with selected/manual on top)
-  const ordered = [...sim.vehicles].sort((a, b) => {
-    const as = a.id === sim.selectedVehicleId || a.isManual ? 1 : 0;
-    const bs = b.id === sim.selectedVehicleId || b.isManual ? 1 : 0;
-    return as - bs;
-  });
-  for (const v of ordered) {
-    drawVehicle2D(
-      ctx,
-      v,
-      sim.simTime,
-      v.id === sim.selectedVehicleId,
-      v.isManual,
-      px,
-      isNight || isDusk,
-    );
+  // 12. Vehicles (hidden when LOS / SIDRA Display mode is active)
+  if (!hideVehicles) {
+    const ordered = [...sim.vehicles].sort((a, b) => {
+      const as = a.id === sim.selectedVehicleId || a.isManual ? 1 : 0;
+      const bs = b.id === sim.selectedVehicleId || b.isManual ? 1 : 0;
+      return as - bs;
+    });
+    for (const v of ordered) {
+      drawVehicle2D(
+        ctx,
+        v,
+        sim.simTime,
+        v.id === sim.selectedVehicleId,
+        v.isManual,
+        px,
+        isNight || isDusk,
+      );
+    }
   }
 
   // Overhead birds draw above vehicles
@@ -318,23 +344,53 @@ export function render2DScene(
       ctx.stroke();
       ctx.setLineDash([]);
       const dist = Math.hypot(opts.cursorWorld.x - startNode.x, opts.cursorWorld.z - startNode.z);
-      drawPillTag(ctx, (startNode.x + opts.cursorWorld.x) / 2, (startNode.z + opts.cursorWorld.z) / 2 - 4, `${Math.round(dist)} m`, '#1e293b', '#ffffff', cam.zoom);
+      const draftLabel = opts.pendingRoadName?.trim()
+        ? `${opts.pendingRoadName.trim()} · ${Math.round(dist)} m`
+        : `${Math.round(dist)} m`;
+      drawPillTag(ctx, (startNode.x + opts.cursorWorld.x) / 2, (startNode.z + opts.cursorWorld.z) / 2 - 4, draftLabel, '#1e293b', '#ffffff', cam.zoom);
       ctx.restore();
     }
   }
 
-  // 16. Labels & HCM LOS Badges at intersections
-  if (opts.showLabels) {
-    for (const inter of snapshot.intersections) {
-      const node = network.nodes.find((n) => n.id === inter.nodeId);
-      if (!node) continue;
-      const losInfo = LOS_COLORS[inter.overallLOS];
+  // 15c. Street Name Labels
+  if (opts.showStreetNames) {
+    drawStreetNames2D(ctx, sim, cam.zoom, isNight || isDusk, displayMode);
+  }
+
+  // 16. Labels & Prominent Overall Intersection LOS Badges
+  for (const inter of snapshot.intersections) {
+    const node = network.nodes.find((n) => n.id === inter.nodeId);
+    if (!node) continue;
+    const losInfo = LOS_COLORS[inter.overallLOS];
+
+    // Central circular Overall LOS grade badge in SIDRA display modes
+    if (hideVehicles && displayMode !== 'movement' && displayMode !== 'movement_flows') {
+      const cr = Math.max(3.6, 15 / Math.max(1.2, cam.zoom));
+      ctx.save();
+      ctx.fillStyle = losInfo.hex;
+      ctx.beginPath();
+      ctx.arc(node.x, node.z, cr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = cr * 0.16;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${cr * 1.05}px "IBM Plex Mono", monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(inter.overallLOS, node.x, node.z - cr * 0.14);
+      ctx.font = `600 ${cr * 0.38}px "IBM Plex Mono", monospace`;
+      ctx.fillText(`${inter.overallDelay.toFixed(0)}s`, node.x, node.z + cr * 0.45);
+      ctx.restore();
+    }
+
+    if (opts.showLabels) {
       const tagY = node.z - getNodeClearance(node, network) - 5.5;
       drawPillTag(
         ctx,
         node.x,
         tagY,
-        `${node.name} · LOS ${inter.overallLOS} (${inter.overallDelay.toFixed(1)}s)`,
+        `${node.name} · LOS ${inter.overallLOS} (${inter.overallDelay.toFixed(1)}s · v/c ${inter.overallVC.toFixed(2)})`,
         losInfo.bg,
         losInfo.text,
         cam.zoom,
@@ -413,9 +469,98 @@ function strokeRoadCurveLine(
 }
 
 function drawRoadApron(ctx: CanvasRenderingContext2D, geom: RoadGeometry, isSelected: boolean): void {
+  const { road, trimFrom, trimTo, length, halfWidthTotal } = geom;
+  const hasSidewalk = road.sidewalksEnabled !== false;
+  const swW = hasSidewalk ? Math.max(0.8, road.sidewalkWidth ?? 1.8) : 0.35;
+  const hasBike = Boolean(road.bikeLaneEnabled);
+  const bikeW = hasBike ? Math.max(1.0, road.bikeLaneWidth ?? 1.5) : 0;
+  const bothBike = road.bikeLaneBothSides !== false;
+
   ctx.save();
-  drawRoadRibbonFill(ctx, geom, 0, geom.length, geom.halfWidthTotal + 1.8, isSelected ? '#bfdbfe' : '#cbd5e1');
-  drawRoadRibbonFill(ctx, geom, 0, geom.length, geom.halfWidthTotal + 0.35, '#e2e8f0');
+  // Outer concrete sidewalk apron
+  const outerLeft = halfWidthTotal + (bothBike ? bikeW : 0) + swW;
+  const outerRight = halfWidthTotal + bikeW + swW;
+  const sliceFull = getRoadSliceSamples(geom, 0, length, geom.isCurved ? 3.5 : 50);
+  if (sliceFull.length >= 2) {
+    ctx.fillStyle = isSelected ? '#bfdbfe' : road.sidewalksEnabled ? '#d6d3d1' : '#cbd5e1';
+    ctx.beginPath();
+    ctx.moveTo(sliceFull[0].x + sliceFull[0].rx * outerRight, sliceFull[0].z + sliceFull[0].rz * outerRight);
+    for (let i = 1; i < sliceFull.length; i++) {
+      ctx.lineTo(sliceFull[i].x + sliceFull[i].rx * outerRight, sliceFull[i].z + sliceFull[i].rz * outerRight);
+    }
+    for (let i = sliceFull.length - 1; i >= 0; i--) {
+      ctx.lineTo(sliceFull[i].x - sliceFull[i].rx * outerLeft, sliceFull[i].z - sliceFull[i].rz * outerLeft);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // Concrete sidewalk slab joint ticks when sidewalks are explicitly enabled
+    if (road.sidewalksEnabled) {
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+      ctx.lineWidth = 0.12;
+      for (let d = trimFrom; d < length - trimTo; d += 3.2) {
+        const sp = sampleRoadAt(geom, d);
+        for (const side of [1, -1]) {
+          const bw = side === 1 ? bikeW : bothBike ? bikeW : 0;
+          const a = halfWidthTotal + bw + 0.15;
+          const b = a + swW - 0.15;
+          ctx.beginPath();
+          ctx.moveTo(sp.x + sp.rx * side * a, sp.z + sp.rz * side * a);
+          ctx.lineTo(sp.x + sp.rx * side * b, sp.z + sp.rz * side * b);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Dedicated painted emerald green bicycle lanes
+    if (hasBike) {
+      const sides = bothBike ? [1, -1] : [1];
+      for (const side of sides) {
+        const a = halfWidthTotal + 0.08;
+        const b = halfWidthTotal + bikeW;
+        ctx.fillStyle = '#059669';
+        ctx.beginPath();
+        ctx.moveTo(sliceFull[0].x + sliceFull[0].rx * side * a, sliceFull[0].z + sliceFull[0].rz * side * a);
+        for (let i = 1; i < sliceFull.length; i++) {
+          ctx.lineTo(sliceFull[i].x + sliceFull[i].rx * side * a, sliceFull[i].z + sliceFull[i].rz * side * a);
+        }
+        for (let i = sliceFull.length - 1; i >= 0; i--) {
+          ctx.lineTo(sliceFull[i].x + sliceFull[i].rx * side * b, sliceFull[i].z + sliceFull[i].rz * side * b);
+        }
+        ctx.closePath();
+        ctx.fill();
+
+        // White bike-lane edge stripe & subtle bicycle symbol
+        ctx.strokeStyle = 'rgba(255,255,255,0.88)';
+        ctx.lineWidth = 0.14;
+        strokeRoadCurveLine(ctx, geom, trimFrom, length - trimTo, side * a);
+        strokeRoadCurveLine(ctx, geom, trimFrom, length - trimTo, side * b);
+
+        for (let d = trimFrom + 10; d < length - trimTo - 8; d += 22) {
+          const sp = sampleRoadAt(geom, d);
+          const lat = side * (a + (b - a) * 0.5);
+          ctx.save();
+          ctx.translate(sp.x + sp.rx * lat, sp.z + sp.rz * lat);
+          ctx.rotate(sp.heading + (side === 1 ? 0 : Math.PI));
+          ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+          ctx.lineWidth = 0.13;
+          ctx.beginPath();
+          ctx.arc(-0.38, 0, 0.25, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(0.38, 0, 0.25, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-0.38, 0);
+          ctx.lineTo(0.05, -0.2);
+          ctx.lineTo(0.38, 0);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+  }
+  drawRoadRibbonFill(ctx, geom, 0, length, halfWidthTotal + 0.32, '#e2e8f0');
   ctx.restore();
 }
 
@@ -449,6 +594,257 @@ function drawRoadSurface(
     ctx.fill();
   }
   ctx.restore();
+}
+
+function flowIntensityColor(flow: number): string {
+  const t = Math.max(0, Math.min(1, flow / 900));
+  if (t < 0.33) return '#0ea5e9';
+  if (t < 0.62) return '#6366f1';
+  if (t < 0.85) return '#f59e0b';
+  return '#dc2626';
+}
+
+function utilColor(utilPct: number): string {
+  if (utilPct >= 92) return '#dc2626';
+  if (utilPct >= 75) return '#f59e0b';
+  if (utilPct >= 50) return '#0284c7';
+  return '#10b981';
+}
+
+function getApproachForRoadDir(
+  snapshot: SimulationSnapshot,
+  geom: RoadGeometry,
+  dir: 'forward' | 'backward',
+) {
+  const nodeId = dir === 'forward' ? geom.toNode.id : geom.fromNode.id;
+  const inter = snapshot.intersections.find((i) => i.nodeId === nodeId);
+  if (!inter) return null;
+  return inter.approaches.find((a) => a.roadId === geom.road.id) ?? null;
+}
+
+function drawSiteDisplayOverlay2D(
+  ctx: CanvasRenderingContext2D,
+  geom: RoadGeometry,
+  snapshot: SimulationSnapshot,
+  mode: SiteDisplayMode,
+  px: number,
+): void {
+  const losMap = snapshot.laneLOS;
+  if (!losMap) return;
+  const { road, trimFrom, trimTo, medianHalf, sideSign, length } = geom;
+  const startD = trimFrom;
+  const endD = length - trimTo;
+  if (endD <= startD) return;
+  const slice = getRoadSliceSamples(geom, startD, endD, geom.isCurved ? 3.5 : 50);
+  if (slice.length < 2) return;
+
+  ctx.save();
+  for (const dir of ['forward', 'backward'] as const) {
+    const layout = getRoadLaneLayout(road, dir);
+    const dSign = dir === 'forward' ? 1 : -1;
+    const approach = getApproachForRoadDir(snapshot, geom, dir);
+    const appVol = approach?.volumeVph ?? (dir === 'forward' ? road.volumeForward : road.volumeBackward);
+    const nLanes = Math.max(1, layout.entries.length);
+    const laneWeights: number[] = layout.entries.map((e) => (e.config.control === 'closed' ? 0 : e.config.control === 'bus_only' || e.config.control === 'bike' ? 0.35 : e.index === 0 ? 1.08 : 0.94));
+    const wSum = Math.max(0.01, laneWeights.reduce((a, b) => a + b, 0));
+    const maxFlow = Math.max(1, ...laneWeights.map((w) => (appVol * w) / wSum));
+
+    for (let i = 0; i < layout.entries.length; i++) {
+      const entry = layout.entries[i];
+      const res = losMap[`${road.id}:${dir}:${entry.index}`];
+      if (!res) continue;
+      const laneFlow = Math.round((appVol * laneWeights[i]) / wSum);
+      const utilPct = Math.round((laneFlow / maxFlow) * 100);
+
+      let color = res.color;
+      if (mode === 'approach' && approach) color = LOS_COLORS[approach.los].hex;
+      else if (mode === 'lane_flows') color = flowIntensityColor(laneFlow);
+      else if (mode === 'lane_util') color = res.isClosed ? '#64748b' : utilColor(utilPct);
+      else if (mode === 'demand_arrival') {
+        const capRatio = approach ? approach.vcRatio : laneFlow / 1200;
+        color = capRatio > 1 ? '#dc2626' : capRatio > 0.85 ? '#f59e0b' : capRatio > 0.6 ? '#0284c7' : '#10b981';
+      } else if (mode === 'movement' || mode === 'movement_flows') {
+        color = '#1e293b';
+      }
+
+      const innerLat = sideSign * dSign * (medianHalf + entry.innerEdge + 0.08);
+      const outerLat = sideSign * dSign * (medianHalf + entry.outerEdge - 0.08);
+
+      ctx.fillStyle = color;
+      ctx.globalAlpha = res.isClosed ? 0.65 : mode === 'movement' || mode === 'movement_flows' ? 0.45 : 0.90;
+      ctx.beginPath();
+      ctx.moveTo(slice[0].x + slice[0].rx * innerLat, slice[0].z + slice[0].rz * innerLat);
+      for (let s = 1; s < slice.length; s++) {
+        ctx.lineTo(slice[s].x + slice[s].rx * innerLat, slice[s].z + slice[s].rz * innerLat);
+      }
+      for (let s = slice.length - 1; s >= 0; s--) {
+        ctx.lineTo(slice[s].x + slice[s].rx * outerLat, slice[s].z + slice[s].rz * outerLat);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = Math.max(0.12, px * 0.75);
+      ctx.globalAlpha = 1;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawSiteDisplayBadges2D(
+  ctx: CanvasRenderingContext2D,
+  geom: RoadGeometry,
+  snapshot: SimulationSnapshot,
+  mode: SiteDisplayMode,
+  zoom: number,
+): void {
+  const losMap = snapshot.laneLOS;
+  if (!losMap || geom.usableLength < 14) return;
+  if (mode === 'movement' || mode === 'movement_flows') return;
+
+  const { road, trimFrom, trimTo, medianHalf, sideSign, length } = geom;
+  const midD = (trimFrom + (length - trimTo)) * 0.5;
+  const mp = sampleRoadAt(geom, midD);
+  let angle = mp.heading;
+  if (angle > Math.PI * 0.5 || angle < -Math.PI * 0.5) angle += Math.PI;
+
+  ctx.save();
+  for (const dir of ['forward', 'backward'] as const) {
+    const layout = getRoadLaneLayout(road, dir);
+    const dSign = dir === 'forward' ? 1 : -1;
+    const approach = getApproachForRoadDir(snapshot, geom, dir);
+    const appVol = approach?.volumeVph ?? (dir === 'forward' ? road.volumeForward : road.volumeBackward);
+    const demVol = approach?.demandVph ?? (dir === 'forward' ? road.volumeForward : road.volumeBackward);
+
+    if (mode === 'approach' || mode === 'demand_arrival') {
+      const midLat = sideSign * dSign * (medianHalf + layout.totalWidth * 0.5);
+      const bx = mp.x + mp.rx * midLat;
+      const bz = mp.z + mp.rz * midLat;
+      const text =
+        mode === 'approach'
+          ? `${approach?.directionLabel ?? (dir === 'forward' ? 'FWD' : 'BWD')} · LOS ${approach?.los ?? 'A'} · ${approach ? approach.controlDelay.toFixed(1) : '0.0'}s · v/c ${approach ? approach.vcRatio.toFixed(2) : '0.00'}`
+          : `D:${demVol} / A:${appVol} vph`;
+      const fontSize = Math.max(1.4, Math.min(2.3, 1.9));
+      ctx.save();
+      ctx.translate(bx, bz);
+      ctx.rotate(angle);
+      ctx.font = `700 ${fontSize}px "IBM Plex Mono", monospace`;
+      const tw = ctx.measureText(text).width;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.80)';
+      ctx.beginPath();
+      ctx.roundRect(-(tw * 0.5 + 0.8), -fontSize * 0.8, tw + 1.6, fontSize * 1.6, 0.55);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, 0, 0.05);
+      ctx.restore();
+      continue;
+    }
+
+    const laneWeights: number[] = layout.entries.map((e) => (e.config.control === 'closed' ? 0 : e.config.control === 'bus_only' || e.config.control === 'bike' ? 0.35 : e.index === 0 ? 1.08 : 0.94));
+    const wSum = Math.max(0.01, laneWeights.reduce((a, b) => a + b, 0));
+    const maxFlow = Math.max(1, ...laneWeights.map((w) => (appVol * w) / wSum));
+
+    for (let i = 0; i < layout.entries.length; i++) {
+      const entry = layout.entries[i];
+      const res = losMap[`${road.id}:${dir}:${entry.index}`];
+      if (!res) continue;
+      const laneFlow = Math.round((appVol * laneWeights[i]) / wSum);
+      const utilPct = Math.round((laneFlow / maxFlow) * 100);
+      const centerLat = sideSign * dSign * (medianHalf + (entry.innerEdge + entry.outerEdge) * 0.5);
+      const bx = mp.x + mp.rx * centerLat;
+      const bz = mp.z + mp.rz * centerLat;
+
+      let text: string = res.los;
+      if (res.isClosed) text = 'X';
+      else if (mode === 'los') text = zoom >= 3.2 ? `${res.los} ${res.controlDelay.toFixed(0)}s` : res.los;
+      else if (mode === 'lane') text = zoom >= 3.6 ? `${laneFlow}|${res.vcRatio.toFixed(2)}|${res.los}` : `${res.los}`;
+      else if (mode === 'lane_flows') text = `${laneFlow}`;
+      else if (mode === 'lane_util') text = `${utilPct}%`;
+
+      const fontSize = Math.max(1.2, Math.min(2.0, entry.width * 0.42));
+      ctx.save();
+      ctx.translate(bx, bz);
+      ctx.rotate(angle);
+      ctx.font = `700 ${fontSize}px "IBM Plex Mono", monospace`;
+      const tw = ctx.measureText(text).width;
+      const padX = fontSize * 0.42;
+      const boxH = fontSize * 1.42;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.74)';
+      ctx.beginPath();
+      ctx.roundRect(-(tw * 0.5 + padX), -boxH * 0.5, tw + padX * 2, boxH, boxH * 0.35);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, 0, 0.05);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function drawMovementDisplays2D(
+  ctx: CanvasRenderingContext2D,
+  sim: TrafficSimulation,
+  snapshot: SimulationSnapshot,
+  mode: SiteDisplayMode,
+  zoom: number,
+): void {
+  for (const inter of snapshot.intersections) {
+    const node = sim.network.nodes.find((n) => n.id === inter.nodeId);
+    if (!node) continue;
+    for (const a of inter.approaches) {
+      const geom = sim.geoms.get(a.roadId);
+      if (!geom) continue;
+      const isFwd = geom.road.toNodeId === node.id;
+      const split = isFwd ? geom.road.turnSplitForward : geom.road.turnSplitBackward;
+      const sumSplit = Math.max(1, split.left + split.through + split.right);
+      const dEdge = isFwd ? geom.length - geom.trimTo - 2.5 : geom.trimFrom + 2.5;
+      const sp = sampleRoadAt(geom, dEdge);
+      const dirSign = isFwd ? 1 : -1;
+      const midLat = geom.sideSign * dirSign * (geom.medianHalf + (isFwd ? geom.forwardWidth : geom.backwardWidth) * 0.5);
+      const ax = sp.x + sp.rx * midLat;
+      const az = sp.z + sp.rz * midLat;
+      const inHeading = sp.heading + (isFwd ? 0 : Math.PI);
+
+      const mvs: [string, number, number][] = [
+        ['L', Math.round((a.volumeVph * split.left) / sumSplit), -0.55],
+        ['T', Math.round((a.volumeVph * split.through) / sumSplit), 0],
+        ['R', Math.round((a.volumeVph * split.right) / sumSplit), 0.55],
+      ];
+
+      ctx.save();
+      ctx.translate(ax, az);
+      ctx.rotate(inHeading);
+      for (const [label, flow, angOffset] of mvs) {
+        if (flow <= 0) continue;
+        const len = Math.max(3.5, Math.min(11, 3 + (flow / 400) * 6));
+        ctx.save();
+        ctx.rotate(angOffset);
+        ctx.strokeStyle = mode === 'movement' ? LOS_COLORS[a.los].hex : flowIntensityColor(flow);
+        ctx.lineWidth = Math.max(0.55, Math.min(1.6, 0.45 + flow / 500));
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(len, 0);
+        ctx.stroke();
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.beginPath();
+        ctx.moveTo(len + 1.1, 0);
+        ctx.lineTo(len - 0.6, -0.8);
+        ctx.lineTo(len - 0.6, 0.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+
+      const tag = `L:${Math.round((a.volumeVph * split.left) / sumSplit)} T:${Math.round((a.volumeVph * split.through) / sumSplit)} R:${Math.round((a.volumeVph * split.right) / sumSplit)}`;
+      drawPillTag(ctx, ax, az, tag, '#0f172a', '#ffffff', zoom, LOS_COLORS[a.los].hex);
+    }
+  }
 }
 
 function traceContour(ctx: CanvasRenderingContext2D, pts: { x: number; z: number }[]): void {
@@ -678,6 +1074,7 @@ function drawRoadMarkings(
   showArrows: boolean,
   px: number,
   isRoadSelected = false,
+  losMode = false,
 ): void {
   const { road, fromNode, toNode, trimFrom, trimTo, medianHalf, sideSign, length } = geom;
   const startD = trimFrom;
@@ -698,7 +1095,7 @@ function drawRoadMarkings(
       const centerLat = (innerLat + outerLat) * 0.5;
       const laneW = entry.width;
 
-      if (ctrl === 'bus_only' || ctrl === 'bike' || ctrl === 'hov' || ctrl === 'closed' || ctrl === 'stop' || ctrl === 'yield' || ctrl === 'signal') {
+      if (!losMode && (ctrl === 'bus_only' || ctrl === 'bike' || ctrl === 'hov' || ctrl === 'closed' || ctrl === 'stop' || ctrl === 'yield' || ctrl === 'signal')) {
         const tint =
           ctrl === 'bus_only'
             ? 'rgba(190, 18, 60, 0.24)'
@@ -1894,6 +2291,66 @@ function drawStreetAsset2D(
       ctx.fill();
       ctx.stroke();
       break;
+  }
+  ctx.restore();
+}
+
+function drawStreetNames2D(
+  ctx: CanvasRenderingContext2D,
+  sim: TrafficSimulation,
+  zoom: number,
+  isDark: boolean,
+  displayMode: SiteDisplayMode,
+): void {
+  const hideVehicles = displayMode !== 'off';
+  ctx.save();
+  for (const geom of sim.geoms.values()) {
+    const label = geom.road.name?.trim();
+    if (!label || geom.usableLength < 10) continue;
+
+    const midD = (geom.trimFrom + (geom.length - geom.trimTo)) * 0.5;
+    const sp = sampleRoadAt(geom, midD);
+
+    let angle = sp.heading;
+    let flip = false;
+    if (angle > Math.PI * 0.5 || angle < -Math.PI * 0.5) {
+      angle += Math.PI;
+      flip = true;
+    }
+
+    // Offset onto verge/shoulder when SIDRA lane overlays are active so labels don't collide
+    const sideShift = hideVehicles
+      ? (flip ? -1 : 1) * (geom.halfWidthTotal + 3.2)
+      : 0;
+    const lx = sp.x + sp.rx * sideShift;
+    const lz = sp.z + sp.rz * sideShift;
+
+    // Keep text readable across zoom levels without ballooning
+    const fontSize = Math.max(1.5, Math.min(3.4, 11.5 / Math.max(1.2, zoom)));
+    ctx.save();
+    ctx.translate(lx, lz);
+    ctx.rotate(angle);
+    ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+    const tw = ctx.measureText(label).width;
+    const padX = fontSize * 0.6;
+    const boxW = tw + padX * 2;
+    const boxH = fontSize * 1.55;
+    const radius = fontSize * 0.35;
+
+    // Crisp street-sign pill (emerald green sign for high road contrast)
+    ctx.fillStyle = isDark ? 'rgba(6, 78, 59, 0.92)' : 'rgba(4, 120, 87, 0.92)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.lineWidth = Math.max(0.14, 1 / Math.max(1, zoom));
+    ctx.beginPath();
+    ctx.roundRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH, radius);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 0, fontSize * 0.04);
+    ctx.restore();
   }
   ctx.restore();
 }

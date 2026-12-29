@@ -9,12 +9,13 @@ import {
   Activity,
   AlertTriangle,
   Crosshair,
+  Signpost,
 } from 'lucide-react';
 import { Camera2D, render2DScene } from '../engine/canvas2d';
 import { distanceToRoad, sampleRoadAt } from '../engine/geometry';
 import { snapWorldPoint } from '../engine/analysis';
 import { TrafficSimulation } from '../engine/simulation';
-import { EditorTool, PlaceableKind, SelectionTarget, SimulationSnapshot } from '../types/traffic';
+import { EditorTool, PlaceableKind, SelectionTarget, SimulationSnapshot, SiteDisplayMode } from '../types/traffic';
 
 interface Viewport2DProps {
   simRef: React.MutableRefObject<TrafficSimulation>;
@@ -25,7 +26,7 @@ interface Viewport2DProps {
   selection: SelectionTarget | null;
   onSelect: (target: SelectionTarget | null) => void;
   onAddNode: (x: number, z: number) => string;
-  onConnectRoad: (fromNodeId: string, toNodeId: string) => void;
+  onConnectRoad: (fromNodeId: string, toNodeId: string, customName?: string) => void;
   onAddIsland: (x: number, z: number) => void;
   onCycleMedian: (roadId: string) => void;
   onMoveNode: (nodeId: string, x: number, z: number) => void;
@@ -39,6 +40,10 @@ interface Viewport2DProps {
   onMoveSplicePoint: (roadId: string, index: number, x: number, z: number) => void;
   onDeleteSplicePoint: (roadId: string, index: number) => void;
   networkVersion: number;
+  losMode?: boolean;
+  siteDisplayMode?: SiteDisplayMode;
+  showStreetNames?: boolean;
+  onToggleStreetNames?: () => void;
 }
 
 export const Viewport2D: React.FC<Viewport2DProps> = ({
@@ -64,6 +69,10 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   onMoveSplicePoint,
   onDeleteSplicePoint,
   networkVersion,
+  losMode = false,
+  siteDisplayMode,
+  showStreetNames = true,
+  onToggleStreetNames,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -79,6 +88,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   const [hoverNodeId, setHoverNodeId] = useState<string | null>(null);
   const [hoverErrorId, setHoverErrorId] = useState<string | null>(null);
   const [roadDraftFromId, setRoadDraftFromId] = useState<string | null>(null);
+  const [newRoadName, setNewRoadName] = useState('');
   const [cursorWorld, setCursorWorld] = useState<{ x: number; z: number } | null>(null);
 
   const dragRef = useRef<{
@@ -126,15 +136,19 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   const optsRef = useRef({
     showGrid,
     showLabels,
+    showStreetNames,
     showArrows,
     showQueueBars,
     showConflicts,
     showErrors,
+    losMode,
+    siteDisplayMode,
     selection,
     hoverRoadId,
     hoverNodeId,
     hoverErrorId,
     roadDraftFromId,
+    pendingRoadName: newRoadName,
     cursorWorld,
     activeTool,
     riverDraftPoints,
@@ -142,15 +156,19 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   optsRef.current = {
     showGrid,
     showLabels,
+    showStreetNames,
     showArrows,
     showQueueBars,
     showConflicts,
     showErrors,
+    losMode,
+    siteDisplayMode,
     selection,
     hoverRoadId,
     hoverNodeId,
     hoverErrorId,
     roadDraftFromId,
+    pendingRoadName: newRoadName,
     cursorWorld,
     activeTool,
     riverDraftPoints,
@@ -176,17 +194,21 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           render2DScene(ctx, w, h, simRef.current, snapshotRef.current, camRef.current, {
             showLabels: optsRef.current.showLabels,
+            showStreetNames: optsRef.current.showStreetNames,
             showSignals: true,
             showArrows: optsRef.current.showArrows,
             showQueueBars: optsRef.current.showQueueBars,
             showGrid: optsRef.current.showGrid,
             showConflicts: optsRef.current.showConflicts,
             showErrors: optsRef.current.showErrors,
+            losMode: optsRef.current.losMode,
+            siteDisplayMode: optsRef.current.siteDisplayMode,
             selection: optsRef.current.selection,
             hoverRoadId: optsRef.current.hoverRoadId,
             hoverNodeId: optsRef.current.hoverNodeId,
             hoverErrorId: optsRef.current.hoverErrorId,
             roadDraftFromId: optsRef.current.roadDraftFromId,
+            pendingRoadName: optsRef.current.activeTool === 'road' ? optsRef.current.pendingRoadName : undefined,
             cursorWorld: optsRef.current.cursorWorld,
             activeTool: optsRef.current.activeTool,
             riverDraftPoints: optsRef.current.riverDraftPoints,
@@ -478,11 +500,11 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         }
       } else {
         if (hit?.kind === 'node' && hit.id !== roadDraftFromId) {
-          onConnectRoad(roadDraftFromId, hit.id);
+          onConnectRoad(roadDraftFromId, hit.id, newRoadName);
           setRoadDraftFromId(null);
         } else {
           const endId = onAddNode(snapped.x, snapped.z);
-          onConnectRoad(roadDraftFromId, endId);
+          onConnectRoad(roadDraftFromId, endId, newRoadName);
           setRoadDraftFromId(null);
         }
       }
@@ -634,9 +656,27 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       />
 
       {/* Contextual builder hint */}
-      {(activeTool === 'road' || activeTool === 'node' || activeTool === 'island' || activeTool === 'median' || activeTool === 'splice' || activeTool === 'place' || activeTool === 'river') && (
+      {activeTool === 'road' && (
+        <div className="pointer-events-auto absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-md border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm whitespace-nowrap">
+          <Signpost className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+          <label className="flex items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-600">Street Name</span>
+            <input
+              type="text"
+              value={newRoadName}
+              onChange={(e) => setNewRoadName(e.target.value)}
+              placeholder="e.g. Main St (auto if blank)"
+              className="w-44 rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-normal text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+            />
+          </label>
+          <span className="text-slate-300">|</span>
+          <span className="text-[11px] text-slate-600">
+            {roadDraftFromId ? 'Click end node or canvas to finish' : 'Click start node or canvas'}
+          </span>
+        </div>
+      )}
+      {(activeTool === 'node' || activeTool === 'island' || activeTool === 'median' || activeTool === 'splice' || activeTool === 'place' || activeTool === 'river') && (
         <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-md border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm whitespace-nowrap">
-          {activeTool === 'road' && (roadDraftFromId ? 'Click destination node or empty canvas to complete road' : 'Click start node or canvas to draw a new multilane road')}
           {activeTool === 'node' && 'Click canvas to place a new intersection node'}
           {activeTool === 'island' && 'Click near an intersection or road to place a traffic island'}
           {activeTool === 'median' && 'Click any road segment to cycle its median type'}
@@ -676,6 +716,15 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         >
           <Layers className="h-3.5 w-3.5" />
         </button>
+        {onToggleStreetNames && (
+          <button
+            onClick={onToggleStreetNames}
+            title="Toggle Street Names"
+            className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showStreetNames ? 'bg-emerald-700 text-white' : 'hover:bg-slate-100'}`}
+          >
+            <Signpost className="h-3.5 w-3.5" />
+          </button>
+        )}
         <button
           onClick={() => setShowConflicts((v) => !v)}
           title="Toggle Intersection Conflict Points"

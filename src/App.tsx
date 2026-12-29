@@ -21,6 +21,8 @@ import {
   Moon,
   Magnet,
   AlertTriangle,
+  BarChart3,
+  Signpost,
 } from 'lucide-react';
 import { InspectorPanel } from './components/InspectorPanel';
 import { Viewport2D } from './components/Viewport2D';
@@ -58,6 +60,7 @@ import {
   SelectionTarget,
   SignalPlan,
   SimulationSnapshot,
+  SiteDisplayMode,
   StreetAsset,
   TimeOfDay,
   TrafficIsland,
@@ -98,6 +101,9 @@ export default function App() {
   const [network, setNetwork] = useState<TrafficNetwork>(() => loadInitialNetwork());
   const [networkVersion, setNetworkVersion] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>('2d');
+  const [siteDisplayMode, setSiteDisplayMode] = useState<SiteDisplayMode>('off');
+  const losMode = siteDisplayMode !== 'off';
+  const showStreetNames = network.showStreetNames !== false;
   const [activeTool, setActiveTool] = useState<EditorTool>('select');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('network');
   const [inspectorOpen, setInspectorOpen] = useState(true);
@@ -384,7 +390,14 @@ export default function App() {
     return id;
   }, []);
 
-  const handleConnectRoad = useCallback((fromNodeId: string, toNodeId: string) => {
+  const handleToggleStreetNames = useCallback(() => {
+    setNetwork((prev) => ({
+      ...prev,
+      showStreetNames: prev.showStreetNames === false,
+    }));
+  }, []);
+
+  const handleConnectRoad = useCallback((fromNodeId: string, toNodeId: string, customName?: string) => {
     setNetwork((prev) => {
       const exists = prev.roads.some(
         (r) =>
@@ -394,7 +407,7 @@ export default function App() {
       if (exists) return prev;
       const newRoad: RoadSegment = {
         id: `r_${Date.now().toString(36)}`,
-        name: `New Rd ${prev.roads.length + 1}`,
+        name: customName?.trim() || `New Rd ${prev.roads.length + 1}`,
         fromNodeId,
         toNodeId,
         lanesForward: 2,
@@ -977,6 +990,32 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setSiteDisplayMode((m) => (m === 'off' ? 'los' : 'off'))}
+            className={`flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
+              losMode
+                ? 'border-emerald-700 bg-emerald-600 text-white shadow-sm'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+            title="Toggle Per-Lane LOS Colour Overlay (hides vehicles)"
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            <span>LOS</span>
+          </button>
+
+          <button
+            onClick={handleToggleStreetNames}
+            className={`flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
+              showStreetNames
+                ? 'border-emerald-800 bg-emerald-700 text-white shadow-sm'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+            title="Toggle Street Name Labels in 2D and 3D Views"
+          >
+            <Signpost className="h-3.5 w-3.5" />
+            <span>Streets</span>
+          </button>
+
+          <button
             onClick={() => {
               const nextMode: VehicleColorMode = network.colorMode === 'random' ? 'realistic' : 'random';
               setNetwork((n) => ({ ...n, colorMode: nextMode }));
@@ -1115,6 +1154,10 @@ export default function App() {
               onMoveSplicePoint={handleMoveSplicePoint}
               onDeleteSplicePoint={handleDeleteSplicePoint}
               networkVersion={networkVersion}
+              losMode={losMode}
+              siteDisplayMode={siteDisplayMode}
+              showStreetNames={showStreetNames}
+              onToggleStreetNames={handleToggleStreetNames}
             />
           )}
 
@@ -1125,6 +1168,10 @@ export default function App() {
               onSelect={setSelection}
               timeOfDay={network.timeOfDay ?? 'day'}
               onChangeTimeOfDay={handleSetTimeOfDay}
+              losMode={losMode}
+              siteDisplayMode={siteDisplayMode}
+              showStreetNames={showStreetNames}
+              onToggleStreetNames={handleToggleStreetNames}
             />
           )}
 
@@ -1153,6 +1200,10 @@ export default function App() {
                 onMoveSplicePoint={handleMoveSplicePoint}
                 onDeleteSplicePoint={handleDeleteSplicePoint}
                 networkVersion={networkVersion}
+                losMode={losMode}
+                siteDisplayMode={siteDisplayMode}
+                showStreetNames={showStreetNames}
+                onToggleStreetNames={handleToggleStreetNames}
               />
               <Viewport3D
                 simRef={simRef}
@@ -1160,7 +1211,73 @@ export default function App() {
                 onSelect={setSelection}
                 timeOfDay={network.timeOfDay ?? 'day'}
                 onChangeTimeOfDay={handleSetTimeOfDay}
+                losMode={losMode}
+                siteDisplayMode={siteDisplayMode}
+                showStreetNames={showStreetNames}
+                onToggleStreetNames={handleToggleStreetNames}
               />
+            </div>
+          )}
+
+          {/* Variable Site Display Legend (visible when any SIDRA display mode is active) */}
+          {losMode && (
+            <div className="absolute bottom-13 left-3 flex flex-col gap-1 rounded-lg border border-slate-300 bg-white/95 px-3 py-2 text-[11px] shadow-sm">
+              <div className="flex items-center justify-between gap-4">
+                <span className="font-semibold text-slate-800">
+                  {siteDisplayMode === 'lane_flows'
+                    ? 'Lane Flows (veh/h)'
+                    : siteDisplayMode === 'lane_util'
+                      ? 'Lane Utilization (%)'
+                      : siteDisplayMode === 'demand_arrival'
+                        ? 'Demand & Arrival (vph)'
+                        : siteDisplayMode === 'approach'
+                          ? 'Approach Display (LOS)'
+                          : siteDisplayMode === 'movement' || siteDisplayMode === 'movement_flows'
+                            ? 'Movement Flows & LOS'
+                            : siteDisplayMode === 'lane'
+                              ? 'Lane Display (flow|v/c|LOS)'
+                              : 'Per-Lane LOS (s/veh)'}
+                </span>
+                <button
+                  onClick={() => setSiteDisplayMode('off')}
+                  className="text-[10px] font-medium text-sky-700 hover:underline"
+                >
+                  Show vehicles
+                </button>
+              </div>
+              {siteDisplayMode === 'lane_flows' ? (
+                <>
+                  <div className="h-2.5 w-52 rounded-sm bg-[linear-gradient(90deg,#0ea5e9_0%,#6366f1_40%,#f59e0b_75%,#dc2626_100%)]" />
+                  <div className="flex justify-between font-mono-num text-[10px] font-semibold text-slate-600">
+                    <span>Low</span>
+                    <span>300</span>
+                    <span>600</span>
+                    <span>900+ vph</span>
+                  </div>
+                </>
+              ) : siteDisplayMode === 'lane_util' ? (
+                <>
+                  <div className="h-2.5 w-52 rounded-sm bg-[linear-gradient(90deg,#10b981_0%,#0284c7_40%,#f59e0b_75%,#dc2626_100%)]" />
+                  <div className="flex justify-between font-mono-num text-[10px] font-semibold text-slate-600">
+                    <span>&lt;50%</span>
+                    <span>65%</span>
+                    <span>80%</span>
+                    <span>95%+</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="h-2.5 w-52 rounded-sm bg-[linear-gradient(90deg,#15803d_0%,#22c55e_14%,#84cc16_30%,#eab308_48%,#f97316_68%,#dc2626_86%,#9f1239_100%)]" />
+                  <div className="flex justify-between font-mono-num text-[10px] font-semibold text-slate-600">
+                    <span>A ≤10</span>
+                    <span>B</span>
+                    <span>C</span>
+                    <span>D</span>
+                    <span>E</span>
+                    <span>F &gt;80</span>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -1249,6 +1366,8 @@ export default function App() {
             onUpdateAsset={handleUpdateAsset}
             onUpdateProp={handleUpdateProp}
             onUpdateRiver={handleUpdateRiver}
+            siteDisplayMode={siteDisplayMode}
+            onChangeSiteDisplayMode={setSiteDisplayMode}
           />
         )}
       </div>

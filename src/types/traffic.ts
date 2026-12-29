@@ -13,7 +13,45 @@ export type EditorTool =
   | 'river'
   | 'pan';
 
-export type InspectorTab = 'network' | 'world' | 'signals' | 'vehicles' | 'analysis';
+export type InspectorTab = 'network' | 'demand' | 'world' | 'signals' | 'vehicles' | 'analysis';
+
+export type SiteDisplayMode =
+  | 'off'
+  | 'los'
+  | 'approach'
+  | 'lane'
+  | 'movement'
+  | 'lane_flows'
+  | 'lane_util'
+  | 'movement_flows'
+  | 'demand_arrival';
+
+export interface FourStepZone {
+  nodeId: string;
+  production: number; // trips/h leaving zone
+  attraction: number; // trips/h entering zone
+}
+
+export interface FourStepModeSplit {
+  car: number;
+  taxi: number;
+  bus: number;
+  motorcycle: number;
+  truck: number;
+  bicycle: number;
+  walk: number;
+}
+
+export interface FourStepConfig {
+  zones: FourStepZone[];
+  gravityBeta: number; // impedance friction factor (0.002 .. 0.03)
+  odOverrides: Record<string, number>; // `${originId}->${destId}` manual trips/h
+  modeSplit: FourStepModeSplit;
+  routeShares: Record<string, number[]>; // `${originId}->${destId}` => percentage weights per discovered route
+  avgCarOccupancy: number;
+  avgBusOccupancy: number;
+  avgTaxiOccupancy: number;
+}
 
 export type LaneControlType =
   | 'open'
@@ -340,6 +378,11 @@ export interface RoadSegment {
   surfaceTexture?: RoadSurfaceTexture;
   stopLineOffsetFrom?: number; // extra setback (m) from intersection trim at fromNode
   stopLineOffsetTo?: number; // extra setback (m) from intersection trim at toNode
+  sidewalksEnabled?: boolean; // concrete sidewalks outside kerb/bike lane
+  sidewalkWidth?: number; // meters per side (default 1.8)
+  bikeLaneEnabled?: boolean; // dedicated painted green bicycle lanes
+  bikeLaneWidth?: number; // meters per side (default 1.5)
+  bikeLaneBothSides?: boolean; // default true
 }
 
 export interface TrafficIsland {
@@ -398,6 +441,8 @@ export interface TrafficNetwork {
   mapBackground?: MapBackgroundConfig;
   fleetSizeMultipliers?: Partial<Record<VehicleClassId, AgentSizeMultiplier>>;
   vehicleLengthVariance?: number; // 0..0.3 random per-vehicle length variance
+  showStreetNames?: boolean; // toggle street name labels in 2D and 3D views
+  fourStep?: FourStepConfig;
 }
 
 export interface VehicleState {
@@ -492,6 +537,19 @@ export interface ApproachHCMResult {
   liveAvgDelay: number;
 }
 
+export interface LaneLOSResult {
+  roadId: string;
+  direction: 'forward' | 'backward';
+  laneIndex: number;
+  controlDelay: number; // s/veh
+  vcRatio: number;
+  los: LOSGrade;
+  color: string; // smooth variable hex color anchored to HCM LOS A-F scale
+  liveQueueVeh: number;
+  liveAvgSpeedKmh: number;
+  isClosed?: boolean;
+}
+
 export interface IntersectionHCMResult {
   nodeId: string;
   nodeName: string;
@@ -524,6 +582,7 @@ export interface SimulationSnapshot {
   animalCount?: number;
   conflicts?: ConflictPoint[];
   errors?: ModelValidationError[];
+  laneLOS?: Record<string, LaneLOSResult>; // keyed by `${roadId}:${direction}:${laneIndex}`
 }
 
 export interface SelectionTarget {

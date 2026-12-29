@@ -9,7 +9,7 @@ import {
   RoadGeometry,
   roadLaneToWorld,
 } from './geometry';
-import { evaluateNetworkHCM, LiveApproachMetrics } from './hcm';
+import { computeLaneLOSMap, evaluateNetworkHCM, LiveApproachMetrics, LiveLaneMetrics } from './hcm';
 import { computeConflictPoints, validateNetwork } from './analysis';
 import { seedAnimals, seedPedestrians, stepAnimals, stepPedestrians } from './world';
 import {
@@ -1445,12 +1445,22 @@ export class TrafficSimulation {
       };
     }
 
-    // Gather live queue & speed per approach
+    // Gather live queue & speed per approach AND per lane
     const approachVehMap = new Map<string, VehicleState[]>();
+    const laneVehMap = new Map<string, VehicleState[]>();
     for (const v of this.vehicles) {
       if (v.inIntersectionId) continue;
       const g = this.geoms.get(v.currentRoadId);
       if (!g) continue;
+
+      const laneKey = `${v.currentRoadId}:${v.direction}:${v.laneIndex}`;
+      let lArr = laneVehMap.get(laneKey);
+      if (!lArr) {
+        lArr = [];
+        laneVehMap.set(laneKey, lArr);
+      }
+      lArr.push(v);
+
       const node = v.direction === 'forward' ? g.toNode : g.fromNode;
       if (node.controlType === 'external') continue;
       const key = `${node.id}:${v.currentRoadId}:${v.direction}`;
@@ -1460,6 +1470,19 @@ export class TrafficSimulation {
         approachVehMap.set(key, arr);
       }
       arr.push(v);
+    }
+
+    const liveLaneMetrics: Record<string, LiveLaneMetrics> = {};
+    for (const [laneKey, arr] of laneVehMap.entries()) {
+      const q = arr.filter((v) => v.speed < 1.2).length;
+      const avgSpd = arr.reduce((a, v) => a + v.speed * 3.6, 0) / Math.max(1, arr.length);
+      const avgDel = arr.reduce((a, v) => a + v.totalDelay, 0) / Math.max(1, arr.length);
+      liveLaneMetrics[laneKey] = {
+        vehCount: arr.length,
+        queueVeh: q,
+        avgSpeedKmh: Math.round(avgSpd * 10) / 10,
+        avgDelay: Math.round(avgDel * 10) / 10,
+      };
     }
 
     let maxQueueVeh = 0;
@@ -1485,6 +1508,7 @@ export class TrafficSimulation {
     }
 
     const intersections = evaluateNetworkHCM(this.network, liveMetrics);
+    const laneLOS = computeLaneLOSMap(this.network, intersections, liveLaneMetrics);
     const totalVol = intersections.reduce((a, i) => a + i.totalVolumeVph, 0);
     const weightedDelay =
       totalVol > 0
@@ -1519,6 +1543,7 @@ export class TrafficSimulation {
       animalCount: this.animals.length,
       conflicts: this.conflicts,
       errors: this.errors,
+      laneLOS,
     };
   }
 }

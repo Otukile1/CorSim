@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Sun, Sunset, Moon } from 'lucide-react';
+import { ChevronDown, ChevronUp, Sun, Sunset, Moon, Signpost } from 'lucide-react';
 import { Camera3DPreset, LightingMood, TrafficScene3D } from '../engine/scene3d';
 import { TrafficSimulation } from '../engine/simulation';
-import { SelectionTarget, SimulationSnapshot, TimeOfDay } from '../types/traffic';
+import { SelectionTarget, SimulationSnapshot, SiteDisplayMode, TimeOfDay } from '../types/traffic';
 
 interface Viewport3DProps {
   simRef: React.MutableRefObject<TrafficSimulation>;
@@ -10,6 +10,10 @@ interface Viewport3DProps {
   onSelect: (target: SelectionTarget | null) => void;
   timeOfDay?: TimeOfDay;
   onChangeTimeOfDay?: (t: TimeOfDay) => void;
+  losMode?: boolean;
+  siteDisplayMode?: SiteDisplayMode;
+  showStreetNames?: boolean;
+  onToggleStreetNames?: () => void;
 }
 
 export const Viewport3D: React.FC<Viewport3DProps> = ({
@@ -18,6 +22,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   onSelect,
   timeOfDay = 'day',
   onChangeTimeOfDay,
+  losMode = false,
+  siteDisplayMode,
+  showStreetNames = true,
+  onToggleStreetNames,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<TrafficScene3D | null>(null);
@@ -49,6 +57,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
 
     sceneRef.current = scene3d;
+    scene3d.setSiteDisplayMode(siteDisplayMode ?? (losMode ? 'los' : 'off'));
+    scene3d.setShowStreetNames(Boolean(showStreetNames));
     let alive = true;
     let lastTime = performance.now();
 
@@ -79,6 +89,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     setMood(nextMood);
     sceneRef.current?.setLightingMood(nextMood);
   }, [timeOfDay]);
+
+  useEffect(() => {
+    sceneRef.current?.setSiteDisplayMode(siteDisplayMode ?? (losMode ? 'los' : 'off'));
+  }, [losMode, siteDisplayMode]);
+
+  useEffect(() => {
+    sceneRef.current?.setShowStreetNames(Boolean(showStreetNames));
+  }, [showStreetNames]);
 
   const applyPreset = (p: Camera3DPreset) => {
     setPreset(p);
@@ -178,6 +196,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             >
               <Moon className="h-3.5 w-3.5" />
             </button>
+            {onToggleStreetNames && (
+              <>
+                <div className="mx-1 h-4 w-px bg-slate-200" />
+                <button
+                  onClick={onToggleStreetNames}
+                  title="Toggle Street Name Signs"
+                  className={`flex h-7 items-center gap-1 rounded px-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                    showStreetNames
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Signpost className="h-3.5 w-3.5" />
+                  <span>Streets</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

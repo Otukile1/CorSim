@@ -22,6 +22,7 @@ import {
   Globe,
   Crosshair,
   Split,
+  GitBranch,
 } from 'lucide-react';
 import {
   buildRoadGeometryMap,
@@ -68,6 +69,7 @@ import {
   SignalCode,
   SignalPlan,
   SimulationSnapshot,
+  SiteDisplayMode,
   StreetAsset,
   TrafficIsland,
   TrafficNetwork,
@@ -78,6 +80,8 @@ import {
 } from '../types/traffic';
 import { SignalGantt } from './SignalGantt';
 import { WorldPanel } from './WorldPanel';
+import { DemandPanel } from './DemandPanel';
+import { SIDRAReportsPanel } from './SIDRAReportsPanel';
 
 interface InspectorPanelProps {
   tab: InspectorTab;
@@ -123,6 +127,8 @@ interface InspectorPanelProps {
   onUpdateAsset: (id: string, patch: Partial<StreetAsset>) => void;
   onUpdateProp: (id: string, patch: Partial<EnvProp>) => void;
   onUpdateRiver: (id: string, patch: Partial<RiverPath>) => void;
+  siteDisplayMode?: SiteDisplayMode;
+  onChangeSiteDisplayMode?: (mode: SiteDisplayMode) => void;
 }
 
 const MEDIAN_OPTIONS: { value: MedianType; label: string }[] = [
@@ -187,6 +193,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateAsset,
   onUpdateProp,
   onUpdateRiver,
+  siteDisplayMode = 'off',
+  onChangeSiteDisplayMode,
 }) => {
   const selectedRoad = selection?.kind === 'road' ? network.roads.find((r) => r.id === selection.id) : null;
   const selectedNode = selection?.kind === 'node' ? network.nodes.find((n) => n.id === selection.id) : null;
@@ -208,28 +216,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const totalMix = VEHICLE_CLASS_LIST.reduce((acc, id) => acc + (network.fleetMix[id] || 0), 0);
 
   return (
-    <aside className="flex h-full w-[348px] shrink-0 flex-col border-l border-slate-200 bg-white">
+    <aside className="flex h-full w-[388px] shrink-0 flex-col border-l border-slate-200 bg-white">
       {/* Tab Bar */}
-      <div className="grid grid-cols-5 border-b border-slate-200 bg-slate-50/70">
+      <div className="grid grid-cols-6 border-b border-slate-200 bg-slate-50/70">
         {([
           ['network', 'Net', Network],
+          ['demand', 'Demand', GitBranch],
           ['world', 'World', Trees],
           ['signals', 'Signals', TrafficCone],
           ['vehicles', 'Veh', CarFront],
-          ['analysis', 'LOS', BarChart3],
+          ['analysis', 'SIDRA', BarChart3],
         ] as const).map(([key, label, Icon]) => {
           const active = tab === key;
           return (
             <button
               key={key}
               onClick={() => onTabChange(key)}
-              className={`flex items-center justify-center gap-1 border-b-2 px-1 py-2.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+              className={`flex items-center justify-center gap-0.5 border-b-2 px-1 py-2.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
                 active
                   ? 'border-slate-900 bg-white text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <Icon className="h-3 w-3 shrink-0" />
               <span>{label}</span>
             </button>
           );
@@ -237,7 +246,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       </div>
 
       {/* Scrollable Inspector Body */}
-      <div className="flex-1 space-y-5 overflow-y-auto p-4 text-xs">
+      <div className={`flex-1 overflow-y-auto text-xs ${tab === 'demand' || tab === 'analysis' ? '' : 'space-y-5 p-4'}`}>
+        {/* ==================== DEMAND & 4-STEP TAB ==================== */}
+        {tab === 'demand' && (
+          <DemandPanel
+            network={network}
+            onUpdateNetwork={onUpdateNetwork}
+            onUpdateRoad={onUpdateRoad}
+          />
+        )}
+
         {/* ==================== NETWORK TAB ==================== */}
         {tab === 'network' && (
           <>
@@ -580,15 +598,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {/* Selected Road Editor */}
             {selectedRoad && (
               <section className="space-y-3 border-t border-slate-200 pt-4">
-                <div className="flex items-center justify-between">
-                  <input
-                    value={selectedRoad.name}
-                    onChange={(e) => onUpdateRoad(selectedRoad.id, { name: e.target.value })}
-                    className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none"
-                  />
+                <div className="flex items-end gap-2">
+                  <label className="flex-1 space-y-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Street Name
+                    </span>
+                    <input
+                      value={selectedRoad.name}
+                      onChange={(e) => onUpdateRoad(selectedRoad.id, { name: e.target.value })}
+                      placeholder="Enter street name..."
+                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </label>
                   <button
                     onClick={onDeleteSelected}
-                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    className="mb-0.5 rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                     title="Delete road"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1291,13 +1315,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 })()}
 
                 {/* Approach Volume & Splits */}
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-3 gap-2">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-500">Volume Fwd (veh/h)</span>
+                    <span className="text-[10px] text-slate-500">Vol Fwd (vph)</span>
                     <input
                       type="number"
                       min={0}
-                      max={3600}
+                      max={4000}
                       step={20}
                       value={selectedRoad.volumeForward}
                       onChange={(e) =>
@@ -1307,7 +1331,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-500">Grade (%)</span>
+                    <span className="text-[10px] text-slate-500">Vol Bwd (vph)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4000}
+                      step={20}
+                      value={selectedRoad.volumeBackward}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, { volumeBackward: Math.max(0, Number(e.target.value)) })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-slate-500">Grade (%)</span>
                     <input
                       type="number"
                       min={-6}
@@ -1322,6 +1360,82 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
                     />
                   </label>
+                </div>
+
+                {/* Sidewalks & Dedicated Bicycle Lanes */}
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-800">Sidewalks &amp; Bicycle Lanes</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <button
+                        onClick={() =>
+                          onUpdateRoad(selectedRoad.id, {
+                            sidewalksEnabled: selectedRoad.sidewalksEnabled === false ? true : !selectedRoad.sidewalksEnabled,
+                            sidewalkWidth: selectedRoad.sidewalkWidth ?? 1.8,
+                          })
+                        }
+                        className={`w-full rounded border px-2 py-1 text-[11px] font-medium ${
+                          selectedRoad.sidewalksEnabled
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        Sidewalk {selectedRoad.sidewalksEnabled ? 'ON' : 'OFF'}
+                      </button>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Width (m)</span>
+                        <input
+                          type="number"
+                          min={1.0}
+                          max={5.0}
+                          step={0.2}
+                          value={selectedRoad.sidewalkWidth ?? 1.8}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, {
+                              sidewalksEnabled: true,
+                              sidewalkWidth: Math.max(1.0, Math.min(5.0, Number(e.target.value))),
+                            })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                    </div>
+                    <div className="space-y-1">
+                      <button
+                        onClick={() =>
+                          onUpdateRoad(selectedRoad.id, {
+                            bikeLaneEnabled: !selectedRoad.bikeLaneEnabled,
+                            bikeLaneWidth: selectedRoad.bikeLaneWidth ?? 1.5,
+                            bikeLaneBothSides: selectedRoad.bikeLaneBothSides ?? true,
+                          })
+                        }
+                        className={`w-full rounded border px-2 py-1 text-[11px] font-medium ${
+                          selectedRoad.bikeLaneEnabled
+                            ? 'border-emerald-700 bg-emerald-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        Bike Lane {selectedRoad.bikeLaneEnabled ? 'ON' : 'OFF'}
+                      </button>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Width (m)</span>
+                        <input
+                          type="number"
+                          min={1.0}
+                          max={3.5}
+                          step={0.1}
+                          value={selectedRoad.bikeLaneWidth ?? 1.5}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, {
+                              bikeLaneEnabled: true,
+                              bikeLaneWidth: Math.max(1.0, Math.min(3.5, Number(e.target.value))),
+                            })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Quick Geometry Toggles */}
@@ -2380,194 +2494,51 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </>
         )}
 
-        {/* ==================== CAPACITY & LOS TAB ==================== */}
+        {/* ==================== SIDRA REPORTS & DISPLAYS TAB ==================== */}
         {tab === 'analysis' && (
-          <>
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="font-semibold text-slate-900">HCM Capacity &amp; LOS</div>
-                <div className="text-[11px] text-slate-500">HCM 6th/7th Ed. Delay Methodology</div>
-              </div>
-              <button
-                onClick={onExportCSV}
-                className="flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" /> CSV
-              </button>
-            </div>
+          <div className="space-y-2 pb-4">
+            <SIDRAReportsPanel
+              network={network}
+              snapshot={snapshot}
+              siteDisplayMode={siteDisplayMode}
+              onChangeSiteDisplayMode={onChangeSiteDisplayMode ?? (() => {})}
+              onExportCSV={onExportCSV}
+            />
 
-            {/* Key KPI Grid */}
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                <div className="text-[10px] text-slate-500">Overall Network LOS</div>
-                <div className="mt-1 flex items-baseline gap-2">
-                  <span
-                    className="font-mono-num text-xl font-bold"
-                    style={{ color: LOS_COLORS[snapshot.overallLOS].hex }}
-                  >
-                    {snapshot.overallLOS}
-                  </span>
-                  <span className="truncate text-[10px] text-slate-600">
-                    {LOS_COLORS[snapshot.overallLOS].label}
-                  </span>
-                </div>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                <div className="text-[10px] text-slate-500">Avg Control Delay</div>
-                <div className="font-mono-num mt-1 text-xl font-bold text-slate-900">
-                  {snapshot.avgDelaySec.toFixed(1)}
-                  <span className="ml-0.5 text-[11px] font-normal text-slate-500">s/veh</span>
-                </div>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                <div className="text-[10px] text-slate-500">Live Throughput</div>
-                <div className="font-mono-num mt-1 text-base font-semibold text-slate-900">
-                  {snapshot.throughputVph}
-                  <span className="ml-1 text-[10px] font-normal text-slate-500">veh/h</span>
-                </div>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                <div className="text-[10px] text-slate-500">Avg Speed / Queue</div>
-                <div className="font-mono-num mt-1 text-base font-semibold text-slate-900">
-                  {snapshot.avgSpeedKmh.toFixed(0)} km/h
-                  <span className="ml-1 text-[10px] font-normal text-slate-500">
-                    · {snapshot.stoppedCount}q
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Live Delay & Speed Sparkline */}
-            {snapshot.delayHistory.length > 2 && (
-              <div className="space-y-1.5 border-t border-slate-200 pt-3">
-                <div className="flex justify-between text-[11px]">
-                  <span className="font-medium text-slate-700">Live Avg Speed (km/h)</span>
-                  <span className="font-mono-num text-slate-500">
-                    Last {snapshot.delayHistory.length * 2}s
-                  </span>
-                </div>
-                <svg viewBox="0 0 280 56" className="h-14 w-full rounded border border-slate-200 bg-slate-50">
-                  <polyline
-                    fill="none"
-                    stroke="#0284c7"
-                    strokeWidth="2"
-                    points={snapshot.delayHistory
-                      .map((pt, i) => {
-                        const x = (i / Math.max(1, snapshot.delayHistory.length - 1)) * 272 + 4;
-                        const y = 50 - Math.min(44, (pt.speed / 70) * 44);
-                        return `${x},${y}`;
-                      })
-                      .join(' ')}
-                  />
-                </svg>
-              </div>
-            )}
-
-            {/* Per-Intersection HCM Approach Tables */}
-            <div className="space-y-4 border-t border-slate-200 pt-3">
-              {snapshot.intersections.map((inter) => {
-                const li = LOS_COLORS[inter.overallLOS];
+            {/* Intersection Conflict Points Summary */}
+            <div className="px-3.5">
+              {(() => {
+                const conflicts = snapshot.conflicts || [];
+                const crossing = conflicts.filter((c) => c.kind === 'crossing').length;
+                const merging = conflicts.filter((c) => c.kind === 'merging').length;
+                const diverging = conflicts.filter((c) => c.kind === 'diverging').length;
                 return (
-                  <div key={inter.nodeId} className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="font-semibold text-slate-900">{inter.nodeName}</div>
-                        <div className="font-mono-num text-[10px] text-slate-500">
-                          {inter.controlType.toUpperCase()} · v/c {inter.overallVC.toFixed(2)} · HV {inter.heavyVehiclePct.toFixed(1)}%
-                        </div>
-                      </div>
-                      <span
-                        className="font-mono-num rounded px-2 py-0.5 text-[11px] font-bold"
-                        style={{ backgroundColor: li.bg, color: li.text }}
-                      >
-                        LOS {inter.overallLOS} · {inter.overallDelay.toFixed(1)}s
-                      </span>
+                  <div className="space-y-2 border-t border-slate-200 pt-3">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-900">
+                      <Crosshair className="h-3.5 w-3.5 text-rose-600" />
+                      Conflict Areas ({conflicts.length})
                     </div>
-
-                    <div className="overflow-x-auto rounded border border-slate-200">
-                      <table className="w-full text-left text-[10px]">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <tr>
-                            <th className="px-2 py-1.5 font-medium">App</th>
-                            <th className="px-1.5 py-1.5 text-right font-medium">v/c</th>
-                            <th className="px-1.5 py-1.5 text-right font-medium">Cap</th>
-                            <th className="px-1.5 py-1.5 text-right font-medium">Delay</th>
-                            <th className="px-1.5 py-1.5 text-right font-medium">Q95</th>
-                            <th className="px-2 py-1.5 text-center font-medium">LOS</th>
-                          </tr>
-                        </thead>
-                        <tbody className="font-mono-num divide-y divide-slate-100">
-                          {inter.approaches.map((a) => {
-                            const ac = LOS_COLORS[a.los];
-                            return (
-                              <tr key={`${a.roadId}_${a.directionLabel}`} className="hover:bg-slate-50">
-                                <td className="px-2 py-1.5 font-sans font-medium text-slate-800">
-                                  {a.directionLabel}
-                                  <span className="ml-1 font-mono-num text-[9px] text-slate-400">
-                                    {a.lanes}L
-                                  </span>
-                                </td>
-                                <td
-                                  className={`px-1.5 py-1.5 text-right font-semibold ${
-                                    a.vcRatio > 1 ? 'text-rose-700' : a.vcRatio > 0.85 ? 'text-amber-700' : 'text-slate-700'
-                                  }`}
-                                >
-                                  {a.vcRatio.toFixed(2)}
-                                </td>
-                                <td className="px-1.5 py-1.5 text-right text-slate-600">{a.capacityVph}</td>
-                                <td className="px-1.5 py-1.5 text-right text-slate-800">{a.controlDelay.toFixed(1)}s</td>
-                                <td className="px-1.5 py-1.5 text-right text-slate-600">{a.queue95Veh.toFixed(1)}</td>
-                                <td className="px-2 py-1.5 text-center">
-                                  <span
-                                    className="inline-block min-w-[18px] rounded px-1 py-0.5 text-[10px] font-bold"
-                                    style={{ backgroundColor: ac.bg, color: ac.text }}
-                                  >
-                                    {a.los}
-                                  </span>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                    <div className="grid grid-cols-3 gap-1.5 text-center">
+                      <div className="rounded border border-rose-200 bg-rose-50 px-1.5 py-1">
+                        <div className="font-mono-num text-sm font-bold text-rose-700">{crossing}</div>
+                        <div className="text-[9px] text-rose-800">Crossing</div>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-amber-50 px-1.5 py-1">
+                        <div className="font-mono-num text-sm font-bold text-amber-700">{merging}</div>
+                        <div className="text-[9px] text-amber-800">Merging</div>
+                      </div>
+                      <div className="rounded border border-sky-200 bg-sky-50 px-1.5 py-1">
+                        <div className="font-mono-num text-sm font-bold text-sky-700">{diverging}</div>
+                        <div className="text-[9px] text-sky-800">Diverging</div>
+                      </div>
                     </div>
                   </div>
                 );
-              })}
+              })()}
             </div>
 
-            {/* Intersection Conflict Points Summary */}
-            {(() => {
-              const conflicts = snapshot.conflicts || [];
-              const crossing = conflicts.filter((c) => c.kind === 'crossing').length;
-              const merging = conflicts.filter((c) => c.kind === 'merging').length;
-              const diverging = conflicts.filter((c) => c.kind === 'diverging').length;
-              return (
-                <div className="space-y-2 border-t border-slate-200 pt-3">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-900">
-                    <Crosshair className="h-3.5 w-3.5 text-rose-600" />
-                    Conflict Areas ({conflicts.length})
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5 text-center">
-                    <div className="rounded border border-rose-200 bg-rose-50 px-1.5 py-1">
-                      <div className="font-mono-num text-sm font-bold text-rose-700">{crossing}</div>
-                      <div className="text-[9px] text-rose-800">Crossing</div>
-                    </div>
-                    <div className="rounded border border-amber-200 bg-amber-50 px-1.5 py-1">
-                      <div className="font-mono-num text-sm font-bold text-amber-700">{merging}</div>
-                      <div className="text-[9px] text-amber-800">Merging</div>
-                    </div>
-                    <div className="rounded border border-sky-200 bg-sky-50 px-1.5 py-1">
-                      <div className="font-mono-num text-sm font-bold text-sky-700">{diverging}</div>
-                      <div className="text-[9px] text-sky-800">Diverging</div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
             {/* HCM Threshold Reference */}
-            <div className="space-y-1 border-t border-slate-200 pt-3 text-[10px] text-slate-500">
+            <div className="space-y-1 border-t border-slate-200 px-3.5 pt-3 text-[10px] text-slate-500">
               <div className="font-medium text-slate-700">HCM Signalized LOS Thresholds (s/veh)</div>
               <div className="font-mono-num grid grid-cols-3 gap-x-2 gap-y-0.5">
                 <span>A: ≤ 10s</span>
@@ -2578,7 +2549,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <span>F: &gt; 80s</span>
               </div>
             </div>
-          </>
+          </div>
         )}
       </div>
     </aside>

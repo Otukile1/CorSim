@@ -15,7 +15,7 @@ import {
 } from './geometry';
 import { getRoadElevationAt, getRoadLaneLayout } from './world';
 import { TrafficSimulation } from './simulation';
-import { VEHICLE_CLASSES } from '../data/presets';
+import { LOS_COLORS, VEHICLE_CLASSES } from '../data/presets';
 import { getRoadTexture3D, getSignTexture3D, getStandardLineColors } from './textures';
 import { buildMapGroundCanvas3D } from './mapTiles';
 import {
@@ -26,6 +26,7 @@ import {
   RiverPath,
   RoadStandard,
   SimulationSnapshot,
+  SiteDisplayMode,
   StreetAsset,
   TrafficIsland,
   VehicleState,
@@ -188,7 +189,13 @@ export class TrafficScene3D {
   private vehicleGroup = new THREE.Group();
   private lifeGroup = new THREE.Group();
   private errorGroup = new THREE.Group();
+  private losGroup = new THREE.Group();
+  private streetNamesGroup = new THREE.Group();
   private skyNightGroup = new THREE.Group();
+  private losMode = false;
+  private showStreetNames = false;
+  private siteDisplayMode: SiteDisplayMode = 'off';
+  private losLaneMats = new Map<string, THREE.MeshBasicMaterial>();
   private vehicleMeshes = new Map<number, VehicleMeshEntry>();
   private pedMeshes = new Map<number, { group: THREE.Group; legL: THREE.Mesh; legR: THREE.Mesh }>();
   private animalMeshes = new Map<number, { group: THREE.Group; extra?: THREE.Object3D[] }>();
@@ -385,6 +392,10 @@ export class TrafficScene3D {
     this.scene.add(this.vehicleGroup);
     this.scene.add(this.lifeGroup);
     this.scene.add(this.errorGroup);
+    this.losGroup.visible = false;
+    this.scene.add(this.losGroup);
+    this.streetNamesGroup.visible = false;
+    this.scene.add(this.streetNamesGroup);
 
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     if (!this.isSoftwareGl) {
@@ -511,7 +522,7 @@ export class TrafficScene3D {
         nd.cornerRadius, nd.cornerStyle ?? 'bell_mouth', nd.tactileCurbs !== false,
       ]),
       roads: n.roads.map((r) => [
-        r.id, r.fromNodeId, r.toNodeId, r.lanesForward, r.lanesBackward, r.laneWidth,
+        r.id, r.name, r.fromNodeId, r.toNodeId, r.lanesForward, r.lanesBackward, r.laneWidth,
         r.medianType, r.medianWidth, r.medianLandscaping, r.medianEndRadius,
         r.hasCrosswalkFrom, r.hasCrosswalkTo, r.hasSplitterFrom, r.hasSplitterTo,
         r.surfaceTexture ?? 'tarmac', r.stopLineOffsetFrom ?? 0, r.stopLineOffsetTo ?? 0,
@@ -519,6 +530,7 @@ export class TrafficScene3D {
         r.laneConfigsForward || [], r.laneConfigsBackward || [],
         r.structureType || 'grade', r.elevation || 0, r.bridgeParapet,
         r.guardrailsLeft, r.guardrailsRight, r.streetLighting || 'none', r.lightingSpacing, r.stormDrains,
+        r.sidewalksEnabled, r.sidewalkWidth, r.bikeLaneEnabled, r.bikeLaneWidth, r.bikeLaneBothSides,
       ]),
       islands: n.islands,
       assets: n.assets || [],
@@ -602,6 +614,19 @@ export class TrafficScene3D {
     };
     clearGroup(this.staticGroup);
     clearGroup(this.contextGroup);
+    this.losGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        const m = obj.material;
+        if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+        else m.dispose();
+      }
+    });
+    this.losGroup.clear();
+    this.losLaneMats.clear();
+    this.buildLaneLOSRibbons3D(sim);
+    this.clearStreetNameLabels3D();
+    this.buildStreetNameLabels3D(sim);
     this.signalHeads = [];
     this.lampMats = [];
     this.lampPoolMats = [];
@@ -740,9 +765,30 @@ export class TrafficScene3D {
     const step = geom.isCurved ? 3.5 : 80;
     const edgeMat = standard === 'SADC' ? yellowMat : stripeMat;
 
-    // Extruded sidewalk apron & asphalt carriageway (works identically for straight & curved spliced roads!)
-    const apron = this.makeRoadRibbon3D(geom, 0, length, -(halfWidthTotal + 1.8), halfWidthTotal + 1.8, 0.24, -0.04, sidewalkMat, step);
+    // Extruded sidewalk apron, optional dedicated green bike lanes & asphalt carriageway
+    const hasSidewalk = road.sidewalksEnabled !== false;
+    const swW = hasSidewalk ? Math.max(0.8, road.sidewalkWidth ?? 1.8) : 0.35;
+    const hasBike = Boolean(road.bikeLaneEnabled);
+    const bikeW = hasBike ? Math.max(1.0, road.bikeLaneWidth ?? 1.5) : 0;
+    const bothBike = road.bikeLaneBothSides !== false;
+    const outerL = -(halfWidthTotal + (bothBike ? bikeW : 0) + swW);
+    const outerR = halfWidthTotal + bikeW + swW;
+
+    const apron = this.makeRoadRibbon3D(geom, 0, length, outerL, outerR, road.sidewalksEnabled ? 0.28 : 0.24, -0.04, sidewalkMat, step);
     if (apron) this.staticGroup.add(apron);
+
+    if (hasBike) {
+      const bikeMat = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.85, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -1 });
+      const sides = bothBike ? [1, -1] : [1];
+      for (const s of sides) {
+        const a = halfWidthTotal + 0.06;
+        const b = halfWidthTotal + bikeW;
+        const bl = this.makeRoadRibbon3D(geom, 0, length, Math.min(s * a, s * b), Math.max(s * a, s * b), 0.145, 0.012, bikeMat, step);
+        if (bl) this.staticGroup.add(bl);
+        const edgeB = this.makeRoadRibbon3D(geom, startD, endD, s * b - 0.06, s * b + 0.06, 0.02, 0.16, stripeMat, step);
+        if (edgeB) this.staticGroup.add(edgeB);
+      }
+    }
 
     const deck = this.makeRoadRibbon3D(geom, 0, length, -halfWidthTotal, halfWidthTotal, 0.14, 0.01, asphaltMat, step);
     if (deck) this.staticGroup.add(deck);
@@ -1344,6 +1390,138 @@ export class TrafficScene3D {
     };
   }
 
+  public setLosMode(enabled: boolean): void {
+    this.setSiteDisplayMode(enabled ? 'los' : 'off');
+  }
+
+  public setSiteDisplayMode(mode: SiteDisplayMode): void {
+    this.siteDisplayMode = mode;
+    this.losMode = mode !== 'off';
+    this.losGroup.visible = this.losMode;
+    this.vehicleGroup.visible = !this.losMode;
+  }
+
+  public setShowStreetNames(show: boolean): void {
+    this.showStreetNames = show;
+    this.streetNamesGroup.visible = show;
+  }
+
+  private clearStreetNameLabels3D(): void {
+    this.streetNamesGroup.traverse((obj) => {
+      if (obj instanceof THREE.Sprite) {
+        const mat = obj.material;
+        mat.map?.dispose();
+        mat.dispose();
+      }
+    });
+    this.streetNamesGroup.clear();
+  }
+
+  private buildStreetNameLabels3D(sim: TrafficSimulation): void {
+    for (const geom of sim.geoms.values()) {
+      const label = geom.road.name?.trim();
+      if (!label || geom.usableLength < 8) continue;
+
+      const midD = (geom.trimFrom + (geom.length - geom.trimTo)) * 0.5;
+      const sp = sampleRoadAt(geom, midD);
+      const deckY = geom.road.structureType === 'bridge' || geom.road.structureType === 'overpass'
+        ? Math.max(0, geom.road.elevation ?? 5.5)
+        : 0;
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      const fontSize = 44;
+      ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      const textW = Math.ceil(ctx.measureText(label).width);
+      const padX = 32;
+      const padY = 18;
+      canvas.width = Math.max(128, textW + padX * 2);
+      canvas.height = fontSize + padY * 2;
+
+      const r = 18;
+      ctx.fillStyle = 'rgba(4, 120, 87, 0.94)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(4, 4, canvas.width - 8, canvas.height - 8, r);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, canvas.width * 0.5, canvas.height * 0.5 + 2);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      const spriteH = 3.2;
+      const spriteW = spriteH * (canvas.width / canvas.height);
+      sprite.scale.set(spriteW, spriteH, 1);
+      sprite.position.set(sp.x, deckY + 6.2, sp.z);
+      sprite.renderOrder = 20;
+      this.streetNamesGroup.add(sprite);
+    }
+    this.streetNamesGroup.visible = this.showStreetNames;
+  }
+
+  private buildLaneLOSRibbons3D(sim: TrafficSimulation): void {
+    for (const geom of sim.geoms.values()) {
+      const { road, trimFrom, trimTo, length, medianHalf, sideSign } = geom;
+      const startD = trimFrom;
+      const endD = length - trimTo;
+      if (endD <= startD + 1) continue;
+      const step = geom.isCurved ? 3.5 : 80;
+
+      for (const dir of ['forward', 'backward'] as const) {
+        const layout = getRoadLaneLayout(road, dir);
+        const dSign = dir === 'forward' ? 1 : -1;
+        for (const entry of layout.entries) {
+          const innerL = sideSign * dSign * (medianHalf + entry.innerEdge + 0.08);
+          const outerL = sideSign * dSign * (medianHalf + entry.outerEdge - 0.08);
+          const key = `${road.id}:${dir}:${entry.index}`;
+          const mat = new THREE.MeshBasicMaterial({
+            color: 0x22c55e,
+            transparent: true,
+            opacity: 0.9,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
+          const ribbon = this.makeRoadRibbon3D(
+            geom,
+            startD,
+            endD,
+            Math.min(innerL, outerL),
+            Math.max(innerL, outerL),
+            0.014,
+            0.145,
+            mat,
+            step,
+          );
+          if (ribbon) {
+            ribbon.receiveShadow = false;
+            this.losGroup.add(ribbon);
+            this.losLaneMats.set(key, mat);
+          } else {
+            mat.dispose();
+          }
+        }
+      }
+    }
+  }
+
   public syncAndRender(sim: TrafficSimulation, snapshot: SimulationSnapshot, dt: number): void {
     if (this.disposed) return;
 
@@ -1351,6 +1529,30 @@ export class TrafficScene3D {
     if (hash !== this.activeNetworkHash) {
       this.activeNetworkHash = hash;
       this.rebuildStaticWorld(sim);
+    }
+
+    // Apply Site Display / LOS visibility (hides all vehicles cleanly when active)
+    this.losGroup.visible = this.losMode;
+    this.vehicleGroup.visible = !this.losMode;
+    if (this.losMode && snapshot.laneLOS) {
+      for (const [key, mat] of this.losLaneMats.entries()) {
+        const res = snapshot.laneLOS[key];
+        if (!res) continue;
+        let hex = res.color;
+        if (this.siteDisplayMode === 'approach') {
+          const geom = sim.geoms.get(res.roadId);
+          const nodeId = geom ? (res.direction === 'forward' ? geom.toNode.id : geom.fromNode.id) : '';
+          const app = snapshot.intersections.find((i) => i.nodeId === nodeId)?.approaches.find((a) => a.roadId === res.roadId);
+          if (app) hex = LOS_COLORS[app.los].hex;
+        } else if (this.siteDisplayMode === 'lane_flows') {
+          const t = Math.max(0, Math.min(1, res.vcRatio / 1.1));
+          hex = t < 0.35 ? '#0ea5e9' : t < 0.65 ? '#6366f1' : t < 0.88 ? '#f59e0b' : '#dc2626';
+        } else if (this.siteDisplayMode === 'lane_util' && !res.isClosed) {
+          hex = res.vcRatio >= 0.9 ? '#dc2626' : res.vcRatio >= 0.7 ? '#f59e0b' : '#10b981';
+        }
+        mat.color.set(hex);
+        mat.opacity = res.isClosed ? 0.65 : 0.9;
+      }
     }
 
     // Sync live signal heads (G = permitted green, g = restricted lime green, Y = yellow, R = red)
@@ -1492,6 +1694,8 @@ export class TrafficScene3D {
       m.dispose();
     });
     this.arrowMaterials.clear();
+    this.losLaneMats.clear();
+    this.clearStreetNameLabels3D();
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
