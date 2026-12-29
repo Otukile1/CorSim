@@ -1,0 +1,6 @@
+{
+  "name": "CorridorSim",
+  "description": "2D and 3D traffic microsimulation studio with HCM capacity and Level of Service analysis, signal timing plans, medians, islands, left-hand drive, and custom vehicle controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

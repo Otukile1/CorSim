@@ -1,0 +1,2586 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Download,
+  Upload,
+  Shuffle,
+  Trash2,
+  Gamepad2,
+  Plus,
+  CarFront,
+  BarChart3,
+  TrafficCone,
+  Network,
+  FileSpreadsheet,
+  Spline,
+  CornerUpLeft,
+  ArrowUp,
+  CornerUpRight,
+  RotateCcw,
+  Trees,
+  AlertTriangle,
+  Map as MapIcon,
+  Globe,
+  Crosshair,
+  Split,
+} from 'lucide-react';
+import {
+  buildRoadGeometryMap,
+  generateAutoCurveSplice,
+  generateAutoSCurveSplice,
+  generateAutoSubdivideSplice,
+  getAllLaneMovements,
+  getLaneAllowedMovements,
+  insertSplicePointOrdered,
+  sampleRoadAt,
+  smoothSplicePointsChaikin,
+} from '../engine/geometry';
+import {
+  FLEET_MIX_PRESETS,
+  LOS_COLORS,
+  NETWORK_PRESETS,
+  VEHICLE_CLASSES,
+  VEHICLE_CLASS_LIST,
+} from '../data/presets';
+import { autoConfigureRoadMedian } from '../engine/world';
+import { MAP_PROVIDER_LABELS } from '../engine/mapTiles';
+import {
+  ControlType,
+  DriveHandedness,
+  EditorTool,
+  EnvProp,
+  InspectorTab,
+  IntersectionNode,
+  IslandType,
+  LaneConfig,
+  LaneControlType,
+  LandscapingStyle,
+  MapLayerType,
+  MedianType,
+  ModelValidationError,
+  PlaceableKind,
+  RiverPath,
+  RoadLightingType,
+  RoadSegment,
+  RoadStandard,
+  RoadStructureType,
+  RoadSurfaceTexture,
+  SelectionTarget,
+  SignalCode,
+  SignalPlan,
+  SimulationSnapshot,
+  StreetAsset,
+  TrafficIsland,
+  TrafficNetwork,
+  TurnMovement,
+  VehicleClassId,
+  VehicleColorMode,
+  VehicleState,
+} from '../types/traffic';
+import { SignalGantt } from './SignalGantt';
+import { WorldPanel } from './WorldPanel';
+
+interface InspectorPanelProps {
+  tab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  network: TrafficNetwork;
+  snapshot: SimulationSnapshot;
+  selection: SelectionTarget | null;
+  selectedVehicle: VehicleState | null;
+  manualVehicleId: number | null;
+  onLoadPreset: (presetId: string) => void;
+  onChangeHandedness: (h: DriveHandedness) => void;
+  onUpdateNetwork: (updater: (prev: TrafficNetwork) => TrafficNetwork) => void;
+  onUpdateRoad: (roadId: string, patch: Partial<RoadSegment>) => void;
+  onUpdateRoadSplice: (roadId: string, pts: { x: number; z: number }[]) => void;
+  onSetActiveTool?: (tool: EditorTool) => void;
+  onUpdateNode: (nodeId: string, patch: Partial<IntersectionNode>) => void;
+  onUpdateIsland: (islandId: string, patch: Partial<TrafficIsland>) => void;
+  onDeleteSelected: () => void;
+  onAddQuickIsland: (nodeId: string, type: IslandType) => void;
+  onAutoIslands?: (nodeId: string) => void;
+  onUpdateSignalPlan: (nodeId: string, plan: SignalPlan) => void;
+  onOptimizeWebster: (nodeId: string) => void;
+  onRerandomizeColors: (mode?: VehicleColorMode) => void;
+  onSpawnCustomVehicle: (classId: VehicleClassId, takeControl: boolean) => void;
+  onToggleManualVehicle: (vehicleId: number | null) => void;
+  onCustomizeVehicle: (vehicleId: number, patch: { color?: string; customMaxSpeedKmh?: number; customHeadway?: number }) => void;
+  onExportJSON: () => void;
+  onImportJSON: (file: File) => void;
+  onExportCSV: () => void;
+  onExportKML?: (mode: '2d' | '3d') => void;
+  onExportKMZ?: (mode: '2d' | '3d') => void;
+  onSplitCrossings?: () => void;
+  onFocusError?: (err: ModelValidationError) => void;
+  activeTool: EditorTool;
+  activePlaceable: PlaceableKind;
+  riverDraftCount: number;
+  onSelectPlaceable: (item: PlaceableKind) => void;
+  onFinishRiver: () => void;
+  onCancelRiver: () => void;
+  onAutoLandscape: () => void;
+  onAddRiver: () => void;
+  onAddInterchange: () => void;
+  onUpdateAsset: (id: string, patch: Partial<StreetAsset>) => void;
+  onUpdateProp: (id: string, patch: Partial<EnvProp>) => void;
+  onUpdateRiver: (id: string, patch: Partial<RiverPath>) => void;
+}
+
+const MEDIAN_OPTIONS: { value: MedianType; label: string }[] = [
+  { value: 'none', label: 'None (Line)' },
+  { value: 'painted', label: 'Painted' },
+  { value: 'twltl', label: 'Flush TWLTL' },
+  { value: 'raised', label: 'Raised Curb' },
+  { value: 'landscaped', label: 'Landscaped' },
+];
+
+const CONTROL_OPTIONS: { value: ControlType; label: string }[] = [
+  { value: 'signal', label: 'Signal (Pre-timed)' },
+  { value: 'actuated', label: 'Signal (Actuated)' },
+  { value: 'roundabout', label: 'Roundabout' },
+  { value: 'awsc', label: 'All-Way Stop' },
+  { value: 'twsc', label: 'Two-Way Stop' },
+  { value: 'yield', label: 'Yield / Priority' },
+  { value: 'external', label: 'External Entry' },
+];
+
+export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+  tab,
+  onTabChange,
+  network,
+  snapshot,
+  selection,
+  selectedVehicle,
+  manualVehicleId,
+  onLoadPreset,
+  onChangeHandedness,
+  onUpdateNetwork,
+  onUpdateRoad,
+  onUpdateRoadSplice,
+  onSetActiveTool,
+  onUpdateNode,
+  onUpdateIsland,
+  onDeleteSelected,
+  onAddQuickIsland,
+  onAutoIslands,
+  onUpdateSignalPlan,
+  onOptimizeWebster,
+  onRerandomizeColors,
+  onSpawnCustomVehicle,
+  onToggleManualVehicle,
+  onCustomizeVehicle,
+  onExportJSON,
+  onImportJSON,
+  onExportCSV,
+  onExportKML,
+  onExportKMZ,
+  onSplitCrossings,
+  onFocusError,
+  activeTool,
+  activePlaceable,
+  riverDraftCount,
+  onSelectPlaceable,
+  onFinishRiver,
+  onCancelRiver,
+  onAutoLandscape,
+  onAddRiver,
+  onAddInterchange,
+  onUpdateAsset,
+  onUpdateProp,
+  onUpdateRiver,
+}) => {
+  const selectedRoad = selection?.kind === 'road' ? network.roads.find((r) => r.id === selection.id) : null;
+  const selectedNode = selection?.kind === 'node' ? network.nodes.find((n) => n.id === selection.id) : null;
+  const selectedIsland = selection?.kind === 'island' ? network.islands.find((i) => i.id === selection.id) : null;
+
+  const [arcBow, setArcBow] = useState(0);
+  useEffect(() => {
+    setArcBow(0);
+  }, [selectedRoad?.id]);
+
+  const signalNodes = network.nodes.filter(
+    (n) => n.controlType === 'signal' || n.controlType === 'actuated',
+  );
+  const activeSignalNode =
+    selectedNode && (selectedNode.controlType === 'signal' || selectedNode.controlType === 'actuated')
+      ? selectedNode
+      : signalNodes[0] || null;
+
+  const totalMix = VEHICLE_CLASS_LIST.reduce((acc, id) => acc + (network.fleetMix[id] || 0), 0);
+
+  return (
+    <aside className="flex h-full w-[348px] shrink-0 flex-col border-l border-slate-200 bg-white">
+      {/* Tab Bar */}
+      <div className="grid grid-cols-5 border-b border-slate-200 bg-slate-50/70">
+        {([
+          ['network', 'Net', Network],
+          ['world', 'World', Trees],
+          ['signals', 'Signals', TrafficCone],
+          ['vehicles', 'Veh', CarFront],
+          ['analysis', 'LOS', BarChart3],
+        ] as const).map(([key, label, Icon]) => {
+          const active = tab === key;
+          return (
+            <button
+              key={key}
+              onClick={() => onTabChange(key)}
+              className={`flex items-center justify-center gap-1 border-b-2 px-1 py-2.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                active
+                  ? 'border-slate-900 bg-white text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Scrollable Inspector Body */}
+      <div className="flex-1 space-y-5 overflow-y-auto p-4 text-xs">
+        {/* ==================== NETWORK TAB ==================== */}
+        {tab === 'network' && (
+          <>
+            {/* Scenario Presets */}
+            <section className="space-y-2">
+              <div className="text-[11px] font-semibold text-slate-900">Scenario Templates</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {NETWORK_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => onLoadPreset(p.id)}
+                    className={`rounded-md border px-2.5 py-2 text-left text-[11px] font-medium transition-colors ${
+                      network.id === p.id
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Global Rules: LHD / RHD + Demand */}
+            <section className="space-y-3 border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">Driving Rule</span>
+                <div className="flex rounded-md border border-slate-200 bg-slate-100 p-0.5">
+                  {(['RHD', 'LHD'] as const).map((h) => (
+                    <button
+                      key={h}
+                      onClick={() => onChangeHandedness(h)}
+                      className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        network.handedness === h
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      {h === 'RHD' ? 'Right-Hand' : 'Left-Hand'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-700">Demand Multiplier</span>
+                  <span className="font-mono-num font-semibold text-slate-900">
+                    {Math.round(network.demandMultiplier * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={2.2}
+                  step={0.05}
+                  value={network.demandMultiplier}
+                  onChange={(e) =>
+                    onUpdateNetwork((n) => ({ ...n, demandMultiplier: Number(e.target.value) }))
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-700">Peak Hour Factor (PHF)</span>
+                  <span className="font-mono-num font-semibold text-slate-900">
+                    {network.peakHourFactor.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.65}
+                  max={1.0}
+                  step={0.01}
+                  value={network.peakHourFactor}
+                  onChange={(e) =>
+                    onUpdateNetwork((n) => ({ ...n, peakHourFactor: Number(e.target.value) }))
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              {/* Standard (SADC / MUTCD), Snapping & Auto-Intersect */}
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-700">Road Standard</span>
+                  <div className="flex rounded border border-slate-200 bg-white p-0.5">
+                    {(['SADC', 'MUTCD'] as RoadStandard[]).map((std) => (
+                      <button
+                        key={std}
+                        onClick={() => onUpdateNetwork((n) => ({ ...n, standard: std }))}
+                        className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                          (network.standard ?? 'SADC') === std
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        {std}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-700">Point Snapping</span>
+                  <div className="flex rounded border border-slate-200 bg-white p-0.5">
+                    {([
+                      ['auto', 'Auto'],
+                      ['manual', 'Manual'],
+                    ] as const).map(([mode, lbl]) => (
+                      <button
+                        key={mode}
+                        onClick={() => onUpdateNetwork((n) => ({ ...n, snapMode: mode }))}
+                        className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                          (network.snapMode ?? 'auto') === mode
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={network.autoIntersect !== false}
+                      onChange={(e) =>
+                        onUpdateNetwork((n) => ({ ...n, autoIntersect: e.target.checked }))
+                      }
+                    />
+                    Auto-Intersect
+                  </label>
+                  {onSplitCrossings && (
+                    <button
+                      onClick={onSplitCrossings}
+                      className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-800 hover:bg-slate-100"
+                      title="Split any crossing roads into at-grade intersections"
+                    >
+                      <Split className="h-3 w-3" /> Split Crossings
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Background Map Settings */}
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
+                  <MapIcon className="h-3.5 w-3.5 text-sky-600" />
+                  Background Map
+                </div>
+                <select
+                  value={network.mapBackground?.provider ?? 'none'}
+                  onChange={(e) => {
+                    const provider = e.target.value as MapLayerType;
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      mapBackground: {
+                        provider,
+                        opacity: n.mapBackground?.opacity ?? 0.68,
+                        originLat: n.mapBackground?.originLat ?? -25.7479,
+                        originLng: n.mapBackground?.originLng ?? 28.2293,
+                        customUrl: n.mapBackground?.customUrl,
+                        imageDataUrl: n.mapBackground?.imageDataUrl,
+                        imageWidthM: n.mapBackground?.imageWidthM ?? 260,
+                        showIn3D: n.mapBackground?.showIn3D ?? true,
+                      },
+                    }));
+                  }}
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                >
+                  {MAP_PROVIDER_LABELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+
+                {network.mapBackground && network.mapBackground.provider !== 'none' && (
+                  <div className="space-y-2 pt-1">
+                    {network.mapBackground.provider === 'custom' && (
+                      <label className="block space-y-0.5">
+                        <span className="text-[10px] text-slate-600">XYZ URL Template</span>
+                        <input
+                          value={network.mapBackground.customUrl ?? ''}
+                          placeholder="https://server/{z}/{x}/{y}.png"
+                          onChange={(e) =>
+                            onUpdateNetwork((n) => ({
+                              ...n,
+                              mapBackground: { ...n.mapBackground!, customUrl: e.target.value },
+                            }))
+                          }
+                          className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[10px]"
+                        />
+                      </label>
+                    )}
+
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-slate-600">Opacity</span>
+                        <span className="font-mono-num">
+                          {Math.round((network.mapBackground.opacity ?? 0.68) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={network.mapBackground.opacity ?? 0.68}
+                        onChange={(e) =>
+                          onUpdateNetwork((n) => ({
+                            ...n,
+                            mapBackground: { ...n.mapBackground!, opacity: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-600">Origin Lat</span>
+                        <input
+                          type="number"
+                          step={0.001}
+                          value={network.mapBackground.originLat}
+                          onChange={(e) =>
+                            onUpdateNetwork((n) => ({
+                              ...n,
+                              mapBackground: { ...n.mapBackground!, originLat: Number(e.target.value) },
+                            }))
+                          }
+                          className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-600">Origin Lng</span>
+                        <input
+                          type="number"
+                          step={0.001}
+                          value={network.mapBackground.originLng}
+                          onChange={(e) =>
+                            onUpdateNetwork((n) => ({
+                              ...n,
+                              mapBackground: { ...n.mapBackground!, originLng: Number(e.target.value) },
+                            }))
+                          }
+                          className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100">
+                        <Upload className="h-3 w-3" /> Upload Image
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const rd = new FileReader();
+                            rd.onload = () => {
+                              onUpdateNetwork((n) => ({
+                                ...n,
+                                mapBackground: {
+                                  ...n.mapBackground!,
+                                  imageDataUrl: String(rd.result),
+                                },
+                              }));
+                            };
+                            rd.readAsDataURL(f);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-[10px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={network.mapBackground.showIn3D !== false}
+                          onChange={(e) =>
+                            onUpdateNetwork((n) => ({
+                              ...n,
+                              mapBackground: { ...n.mapBackground!, showIn3D: e.target.checked },
+                            }))
+                          }
+                        />
+                        Show in 3D
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Model Validation Audit (Red-Flag Errors & Warnings) */}
+              {(snapshot.errors || []).length > 0 && (
+                <div className="space-y-1.5 rounded-lg border border-rose-200 bg-rose-50/70 p-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-900">
+                    <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
+                    Model Audit ({(snapshot.errors || []).length})
+                  </div>
+                  <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+                    {(snapshot.errors || []).map((err) => (
+                      <button
+                        key={err.id}
+                        onClick={() => onFocusError?.(err)}
+                        className={`w-full rounded border px-2 py-1.5 text-left text-[10px] transition-colors ${
+                          err.severity === 'error'
+                            ? 'border-rose-200 bg-white hover:bg-rose-50'
+                            : 'border-amber-200 bg-white hover:bg-amber-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`font-semibold ${
+                              err.severity === 'error' ? 'text-rose-800' : 'text-amber-800'
+                            }`}
+                          >
+                            {err.title}
+                          </span>
+                          <span className="text-[9px] uppercase text-slate-400">{err.severity}</span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] leading-snug text-slate-600">
+                          {err.message}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Selected Road Editor */}
+            {selectedRoad && (
+              <section className="space-y-3 border-t border-slate-200 pt-4">
+                <div className="flex items-center justify-between">
+                  <input
+                    value={selectedRoad.name}
+                    onChange={(e) => onUpdateRoad(selectedRoad.id, { name: e.target.value })}
+                    className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none"
+                  />
+                  <button
+                    onClick={onDeleteSelected}
+                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    title="Delete road"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Lanes Forward</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={4}
+                      value={selectedRoad.lanesForward}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          lanesForward: Math.max(1, Math.min(4, Number(e.target.value))),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Lanes Reverse</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={4}
+                      value={selectedRoad.lanesBackward}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          lanesBackward: Math.max(1, Math.min(4, Number(e.target.value))),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Lane Width (m)</span>
+                    <input
+                      type="number"
+                      min={2.8}
+                      max={4.2}
+                      step={0.1}
+                      value={selectedRoad.laneWidth}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          laneWidth: Math.max(2.8, Math.min(4.2, Number(e.target.value))),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Speed Limit (km/h)</span>
+                    <input
+                      type="number"
+                      min={20}
+                      max={100}
+                      step={5}
+                      value={selectedRoad.speedLimitKmh}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          speedLimitKmh: Math.max(20, Math.min(100, Number(e.target.value))),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+
+                {/* Road Surface Texture & Movable Stop Line Offsets */}
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-800">
+                    Surface &amp; Stop Lines
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {([
+                      ['tarmac', 'Tarmac'],
+                      ['concrete', 'Concrete'],
+                      ['brick', 'Brick'],
+                      ['gravel', 'Gravel'],
+                    ] as [RoadSurfaceTexture, string][]).map(([tex, lbl]) => (
+                      <button
+                        key={tex}
+                        onClick={() => onUpdateRoad(selectedRoad.id, { surfaceTexture: tex })}
+                        className={`rounded border px-1 py-1 text-[10px] font-medium transition-colors ${
+                          (selectedRoad.surfaceTexture ?? 'tarmac') === tex
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-slate-600">Stop Line From</span>
+                        <span className="font-mono-num">{(selectedRoad.stopLineOffsetFrom ?? 0).toFixed(1)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={18}
+                        step={0.5}
+                        value={selectedRoad.stopLineOffsetFrom ?? 0}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, { stopLineOffsetFrom: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-slate-600">Stop Line To</span>
+                        <span className="font-mono-num">{(selectedRoad.stopLineOffsetTo ?? 0).toFixed(1)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={18}
+                        step={0.5}
+                        value={selectedRoad.stopLineOffsetTo ?? 0}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, { stopLineOffsetTo: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Median Controls */}
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-800">Road Median</span>
+                    <button
+                      onClick={() =>
+                        onUpdateRoad(selectedRoad.id, autoConfigureRoadMedian(selectedRoad))
+                      }
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                      title="Auto-configure median width, radius, and landscaping"
+                    >
+                      Auto
+                    </button>
+                  </div>
+                  <select
+                    value={selectedRoad.medianType}
+                    onChange={(e) => {
+                      const mt = e.target.value as MedianType;
+                      onUpdateRoad(selectedRoad.id, {
+                        medianType: mt,
+                        medianWidth:
+                          mt === 'none'
+                            ? 0
+                            : mt === 'painted'
+                              ? 0.6
+                              : Math.max(1.8, selectedRoad.medianWidth || 2.4),
+                      });
+                    }}
+                    className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800"
+                  >
+                    {MEDIAN_OPTIONS.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedRoad.medianType !== 'none' && (
+                    <>
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-600">Median Width</span>
+                          <span className="font-mono-num text-slate-900">
+                            {selectedRoad.medianWidth.toFixed(1)} m
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={5.0}
+                          step={0.1}
+                          value={selectedRoad.medianWidth}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, { medianWidth: Number(e.target.value) })
+                          }
+                          className="w-full"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px]">
+                            <span className="text-slate-600">Bullnose R</span>
+                            <span className="font-mono-num text-slate-900">
+                              {(selectedRoad.medianEndRadius ?? 1.0).toFixed(1)}m
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.4}
+                            max={4.0}
+                            step={0.2}
+                            value={selectedRoad.medianEndRadius ?? 1.0}
+                            onChange={(e) =>
+                              onUpdateRoad(selectedRoad.id, {
+                                medianEndRadius: Number(e.target.value),
+                              })
+                            }
+                            className="w-full"
+                          />
+                        </div>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-600">Landscaping</span>
+                          <select
+                            value={
+                              selectedRoad.medianLandscaping ??
+                              (selectedRoad.medianType === 'landscaped' ? 'mixed' : 'none')
+                            }
+                            onChange={(e) =>
+                              onUpdateRoad(selectedRoad.id, {
+                                medianLandscaping: e.target.value as LandscapingStyle,
+                              })
+                            }
+                            className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                          >
+                            <option value="none">None</option>
+                            <option value="grass">Grass</option>
+                            <option value="bushes">Bushes</option>
+                            <option value="trees">Trees</option>
+                            <option value="mixed">Mixed</option>
+                          </select>
+                        </label>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Per-Lane Width, Storage Length, Control & Speed Limit */}
+                {(() => {
+                  const updateLaneCfg = (
+                    dir: 'forward' | 'backward',
+                    laneIdx: number,
+                    patch: Partial<LaneConfig>,
+                  ) => {
+                    const count =
+                      dir === 'forward' ? selectedRoad.lanesForward : selectedRoad.lanesBackward;
+                    const existing =
+                      dir === 'forward'
+                        ? selectedRoad.laneConfigsForward
+                        : selectedRoad.laneConfigsBackward;
+                    const nextArr: LaneConfig[] = Array.from({ length: count }, (_, i) => ({
+                      ...(existing?.[i] || {}),
+                    }));
+                    nextArr[laneIdx] = { ...nextArr[laneIdx], ...patch };
+                    onUpdateRoad(
+                      selectedRoad.id,
+                      dir === 'forward'
+                        ? { laneConfigsForward: nextArr }
+                        : { laneConfigsBackward: nextArr },
+                    );
+                  };
+
+                  const renderLaneRows = (dir: 'forward' | 'backward', laneCount: number) => {
+                    const cfgs =
+                      dir === 'forward'
+                        ? selectedRoad.laneConfigsForward
+                        : selectedRoad.laneConfigsBackward;
+                    return (
+                      <div key={dir} className="space-y-1.5">
+                        <div className="text-[10px] font-medium text-slate-500">
+                          {dir === 'forward' ? 'Forward Lanes' : 'Reverse Lanes'} ({laneCount})
+                        </div>
+                        {Array.from({ length: laneCount }, (_, idx) => {
+                          const cfg = cfgs?.[idx] || {};
+                          const label =
+                            laneCount === 1
+                              ? 'L1'
+                              : idx === 0
+                                ? 'In'
+                                : idx === laneCount - 1
+                                  ? 'Out'
+                                  : `L${idx + 1}`;
+                          return (
+                            <div
+                              key={idx}
+                              className="space-y-1.5 rounded border border-slate-200 bg-white p-1.5"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="w-6 shrink-0 text-[10px] font-semibold text-slate-700">
+                                  {label}
+                                </span>
+                                <select
+                                  value={cfg.control ?? 'open'}
+                                  onChange={(e) =>
+                                    updateLaneCfg(dir, idx, {
+                                      control: e.target.value as LaneControlType,
+                                    })
+                                  }
+                                  className="min-w-0 flex-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px]"
+                                >
+                                  <option value="open">Open</option>
+                                  <option value="turn_bay">Turn Bay</option>
+                                  <option value="signal">Signalized</option>
+                                  <option value="stop">Stop (R1)</option>
+                                  <option value="yield">Yield (R2)</option>
+                                  <option value="bus_only">Bus Only</option>
+                                  <option value="bike">Bike Lane</option>
+                                  <option value="hov">HOV</option>
+                                  <option value="closed">Closed</option>
+                                </select>
+                                <select
+                                  value={cfg.signalCode ?? 'auto'}
+                                  onChange={(e) =>
+                                    updateLaneCfg(dir, idx, {
+                                      signalCode: e.target.value as 'auto' | SignalCode,
+                                    })
+                                  }
+                                  title="Lane Signal Override: G=Permitted Green, g=Restricted Green, Y=Yellow, R=Red"
+                                  className="w-16 shrink-0 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono-num text-[10px] font-semibold"
+                                >
+                                  <option value="auto">Auto</option>
+                                  <option value="G">G (Full)</option>
+                                  <option value="g">g (Restr)</option>
+                                  <option value="Y">Y (Yel)</option>
+                                  <option value="R">R (Red)</option>
+                                </select>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1">
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Width m</span>
+                                  <input
+                                    type="number"
+                                    min={2.2}
+                                    max={4.8}
+                                    step={0.1}
+                                    value={cfg.width ?? selectedRoad.laneWidth}
+                                    onChange={(e) =>
+                                      updateLaneCfg(dir, idx, {
+                                        width: Math.max(2.2, Math.min(4.8, Number(e.target.value))),
+                                      })
+                                    }
+                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Storage m</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={60}
+                                    step={2}
+                                    value={cfg.storageLength ?? 0}
+                                    onChange={(e) =>
+                                      updateLaneCfg(dir, idx, {
+                                        storageLength: Math.max(
+                                          0,
+                                          Math.min(60, Number(e.target.value)),
+                                        ),
+                                      })
+                                    }
+                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Speed</span>
+                                  <input
+                                    type="number"
+                                    min={20}
+                                    max={120}
+                                    step={5}
+                                    value={cfg.speedLimitKmh ?? selectedRoad.speedLimitKmh}
+                                    onChange={(e) =>
+                                      updateLaneCfg(dir, idx, {
+                                        speedLimitKmh: Math.max(
+                                          20,
+                                          Math.min(120, Number(e.target.value)),
+                                        ),
+                                      })
+                                    }
+                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-800">
+                          Per-Lane Configuration
+                        </span>
+                        {(selectedRoad.laneConfigsForward || selectedRoad.laneConfigsBackward) && (
+                          <button
+                            onClick={() =>
+                              onUpdateRoad(selectedRoad.id, {
+                                laneConfigsForward: undefined,
+                                laneConfigsBackward: undefined,
+                              })
+                            }
+                            className="flex items-center gap-0.5 text-[10px] font-medium text-slate-500 hover:text-slate-900"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" /> Reset
+                          </button>
+                        )}
+                      </div>
+                      {renderLaneRows('forward', selectedRoad.lanesForward)}
+                      {renderLaneRows('backward', selectedRoad.lanesBackward)}
+                    </div>
+                  );
+                })()}
+
+                {/* Structure, Street Lighting, Guardrails & Storm Drainage */}
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[11px] font-semibold text-slate-800">
+                    Structure, Lighting & Drainage
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-600">Structure</span>
+                      <select
+                        value={selectedRoad.structureType ?? 'grade'}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, {
+                            structureType: e.target.value as RoadStructureType,
+                          })
+                        }
+                        className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                      >
+                        <option value="grade">At-Grade</option>
+                        <option value="bridge">Bridge</option>
+                        <option value="overpass">Overpass</option>
+                        <option value="culvert">Box Culvert</option>
+                      </select>
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-600">Street Lighting</span>
+                      <select
+                        value={selectedRoad.streetLighting ?? 'none'}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, {
+                            streetLighting: e.target.value as RoadLightingType,
+                          })
+                        }
+                        className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                      >
+                        <option value="none">None</option>
+                        <option value="solar">Solar LED</option>
+                        <option value="cobra">Cobra Head</option>
+                        <option value="double">Double Blvd</option>
+                        <option value="pedestrian">Pedestrian</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {(selectedRoad.structureType === 'bridge' ||
+                    selectedRoad.structureType === 'overpass') && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="text-slate-600">Deck Elevation</span>
+                        <span className="font-mono-num text-slate-900">
+                          {(selectedRoad.elevation ?? 5.0).toFixed(1)} m
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={2.5}
+                        max={10}
+                        step={0.5}
+                        value={selectedRoad.elevation ?? 5.0}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, { elevation: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+
+                  {selectedRoad.streetLighting && selectedRoad.streetLighting !== 'none' && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="text-slate-600">Light Pole Spacing</span>
+                        <span className="font-mono-num text-slate-900">
+                          {selectedRoad.lightingSpacing ?? 22} m
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={12}
+                        max={40}
+                        step={2}
+                        value={selectedRoad.lightingSpacing ?? 22}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, { lightingSpacing: Number(e.target.value) })
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <button
+                      onClick={() =>
+                        onUpdateRoad(selectedRoad.id, {
+                          guardrailsLeft: !selectedRoad.guardrailsLeft,
+                        })
+                      }
+                      className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                        selectedRoad.guardrailsLeft
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      Guardrail L
+                    </button>
+                    <button
+                      onClick={() =>
+                        onUpdateRoad(selectedRoad.id, {
+                          guardrailsRight: !selectedRoad.guardrailsRight,
+                        })
+                      }
+                      className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                        selectedRoad.guardrailsRight
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      Guardrail R
+                    </button>
+                    <button
+                      onClick={() =>
+                        onUpdateRoad(selectedRoad.id, {
+                          stormDrains: !selectedRoad.stormDrains,
+                        })
+                      }
+                      className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                        selectedRoad.stormDrains
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      Storm Drains
+                    </button>
+                    {(selectedRoad.structureType === 'bridge' ||
+                      selectedRoad.structureType === 'overpass') && (
+                      <button
+                        onClick={() =>
+                          onUpdateRoad(selectedRoad.id, {
+                            bridgeParapet: selectedRoad.bridgeParapet === false,
+                          })
+                        }
+                        className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                          selectedRoad.bridgeParapet !== false
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        Parapets
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Per-Lane Movement Arrows Selector */}
+                {(() => {
+                  const fromNode = network.nodes.find((n) => n.id === selectedRoad.fromNodeId);
+                  const toNode = network.nodes.find((n) => n.id === selectedRoad.toNodeId);
+                  const hasCustom =
+                    (selectedRoad.laneMovementsForward && selectedRoad.laneMovementsForward.length > 0) ||
+                    (selectedRoad.laneMovementsBackward && selectedRoad.laneMovementsBackward.length > 0);
+
+                  const toggleMovement = (dir: 'forward' | 'backward', laneIdx: number, mv: TurnMovement) => {
+                    const current = getAllLaneMovements(selectedRoad, dir, network.handedness);
+                    const row = current[laneIdx] || ['T'];
+                    let nextRow: TurnMovement[];
+                    if (row.includes(mv)) {
+                      if (row.length <= 1) return; // keep at least 1 active movement per lane
+                      nextRow = row.filter((m) => m !== mv);
+                    } else {
+                      nextRow = (['L', 'T', 'R'] as TurnMovement[]).filter((m) => m === mv || row.includes(m));
+                    }
+                    const nextArr = current.map((r, i) => (i === laneIdx ? nextRow : r));
+                    onUpdateRoad(
+                      selectedRoad.id,
+                      dir === 'forward'
+                        ? { laneMovementsForward: nextArr }
+                        : { laneMovementsBackward: nextArr },
+                    );
+                  };
+
+                  const renderApproach = (dir: 'forward' | 'backward', destName: string, laneCount: number) => {
+                    // Display lanes left-to-right from the driver's perspective approaching the intersection
+                    const laneOrder =
+                      network.handedness === 'RHD'
+                        ? Array.from({ length: laneCount }, (_, i) => i) // inner(left) -> outer(right)
+                        : Array.from({ length: laneCount }, (_, i) => laneCount - 1 - i); // outer(left) -> inner(right)
+                    return (
+                      <div key={dir} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] text-slate-500">
+                          <span className="truncate font-medium text-slate-600">
+                            {dir === 'forward' ? 'Fwd' : 'Rev'} → {destName}
+                          </span>
+                          <span className="font-mono-num shrink-0">{laneCount}L</span>
+                        </div>
+                        <div className="space-y-1">
+                          {laneOrder.map((laneIdx) => {
+                            const allowed = getLaneAllowedMovements(
+                              selectedRoad,
+                              dir,
+                              laneIdx,
+                              network.handedness,
+                            );
+                            const tag =
+                              laneCount === 1
+                                ? 'All'
+                                : laneIdx === 0
+                                  ? 'Inner'
+                                  : laneIdx === laneCount - 1
+                                    ? 'Curb'
+                                    : `L${laneIdx + 1}`;
+                            return (
+                              <div
+                                key={laneIdx}
+                                className="flex items-center justify-between gap-1.5 rounded border border-slate-200 bg-white px-2 py-1"
+                              >
+                                <span className="w-10 shrink-0 text-[10px] font-medium text-slate-500">
+                                  {tag}
+                                </span>
+                                <div className="flex flex-1 gap-1">
+                                  {([
+                                    ['L', CornerUpLeft, 'Left Turn'],
+                                    ['T', ArrowUp, 'Through'],
+                                    ['R', CornerUpRight, 'Right Turn'],
+                                  ] as const).map(([mv, Icon, label]) => {
+                                    const active = allowed.includes(mv);
+                                    return (
+                                      <button
+                                        key={mv}
+                                        onClick={() => toggleMovement(dir, laneIdx, mv)}
+                                        title={`${label} (${active ? 'Allowed' : 'Blocked'})`}
+                                        className={`flex flex-1 items-center justify-center gap-0.5 rounded border py-0.5 text-[10px] font-semibold transition-colors ${
+                                          active
+                                            ? 'border-slate-900 bg-slate-900 text-white'
+                                            : 'border-slate-200 bg-slate-50 text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                                        }`}
+                                      >
+                                        <Icon className="h-3 w-3" />
+                                        <span>{mv}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-800">
+                          Lane Movement Arrows
+                        </span>
+                        {hasCustom && (
+                          <button
+                            onClick={() =>
+                              onUpdateRoad(selectedRoad.id, {
+                                laneMovementsForward: undefined,
+                                laneMovementsBackward: undefined,
+                              })
+                            }
+                            className="flex items-center gap-0.5 text-[10px] font-medium text-slate-500 hover:text-slate-900"
+                            title="Reset lane arrows to default"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" /> Reset
+                          </button>
+                        )}
+                      </div>
+                      {toNode && toNode.controlType !== 'external' &&
+                        renderApproach('forward', toNode.name, selectedRoad.lanesForward)}
+                      {fromNode && fromNode.controlType !== 'external' &&
+                        renderApproach('backward', fromNode.name, selectedRoad.lanesBackward)}
+                      {(!toNode || toNode.controlType === 'external') &&
+                        (!fromNode || fromNode.controlType === 'external') && (
+                          <div className="text-[10px] text-slate-500">
+                            Connect to an intersection to configure movement arrows.
+                          </div>
+                        )}
+                    </div>
+                  );
+                })()}
+
+                {/* Approach Volume & Splits */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Volume Fwd (veh/h)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3600}
+                      step={20}
+                      value={selectedRoad.volumeForward}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, { volumeForward: Math.max(0, Number(e.target.value)) })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Grade (%)</span>
+                    <input
+                      type="number"
+                      min={-6}
+                      max={6}
+                      step={0.5}
+                      value={selectedRoad.gradePercent}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          gradePercent: Math.max(-6, Math.min(6, Number(e.target.value))),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+
+                {/* Quick Geometry Toggles */}
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() =>
+                      onUpdateRoad(selectedRoad.id, { hasCrosswalkTo: !selectedRoad.hasCrosswalkTo })
+                    }
+                    className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                      selectedRoad.hasCrosswalkTo
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Crosswalk
+                  </button>
+                  <button
+                    onClick={() =>
+                      onUpdateRoad(selectedRoad.id, { hasSplitterTo: !selectedRoad.hasSplitterTo })
+                    }
+                    className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                      selectedRoad.hasSplitterTo
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Splitter Island
+                  </button>
+                  <button
+                    onClick={() =>
+                      onUpdateRoad(selectedRoad.id, {
+                        leftTurnPocketTo: !selectedRoad.leftTurnPocketTo,
+                      })
+                    }
+                    className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                      selectedRoad.leftTurnPocketTo
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Turn Bay Bonus
+                  </button>
+                </div>
+
+                {/* Curve / Splice Alignment (Manual & Automatic) */}
+                {(() => {
+                  const fromNode = network.nodes.find((n) => n.id === selectedRoad.fromNodeId);
+                  const toNode = network.nodes.find((n) => n.id === selectedRoad.toNodeId);
+                  if (!fromNode || !toNode) return null;
+                  const pts = selectedRoad.splicePoints || [];
+                  const getGeom = () => buildRoadGeometryMap(network).get(selectedRoad.id);
+
+                  return (
+                    <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-800">
+                          Curve / Splice Alignment
+                        </span>
+                        <span className="font-mono-num text-[10px] text-slate-500">
+                          {pts.length === 0 ? 'Straight' : `${pts.length} splice pts`}
+                        </span>
+                      </div>
+
+                      {/* Automatic Arc Bow Offset Slider */}
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-600">Arc Bend Offset</span>
+                          <span className="font-mono-num font-semibold text-slate-900">
+                            {arcBow > 0 ? `+${arcBow}` : arcBow} m
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-45}
+                          max={45}
+                          step={1}
+                          value={arcBow}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setArcBow(val);
+                            onUpdateRoadSplice(
+                              selectedRoad.id,
+                              val === 0 ? [] : generateAutoCurveSplice(fromNode, toNode, val, 3),
+                            );
+                          }}
+                          className="w-full"
+                        />
+                      </div>
+
+                      {/* Automatic Splice Generators */}
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          onClick={() => {
+                            const nextBow = arcBow > 0 ? -18 : 18;
+                            setArcBow(nextBow);
+                            onUpdateRoadSplice(
+                              selectedRoad.id,
+                              generateAutoCurveSplice(fromNode, toNode, nextBow, 3),
+                            );
+                          }}
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                          title="Auto-splice into a smooth circular arc"
+                        >
+                          Arc
+                        </button>
+                        <button
+                          onClick={() => {
+                            setArcBow(0);
+                            onUpdateRoadSplice(
+                              selectedRoad.id,
+                              generateAutoSCurveSplice(fromNode, toNode, 14),
+                            );
+                          }}
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                          title="Auto-splice into an S-curve chicane"
+                        >
+                          S-Curve
+                        </button>
+                        <button
+                          onClick={() => {
+                            const g = getGeom();
+                            if (!g) return;
+                            onUpdateRoadSplice(selectedRoad.id, generateAutoSubdivideSplice(g, 3));
+                          }}
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                          title="Auto-subdivide road into 3 editable splice points"
+                        >
+                          Subdivide
+                        </button>
+                        <button
+                          disabled={pts.length === 0}
+                          onClick={() => {
+                            onUpdateRoadSplice(
+                              selectedRoad.id,
+                              smoothSplicePointsChaikin(fromNode, toNode, pts),
+                            );
+                          }}
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                          title="Smooth bends automatically using Chaikin corner-cutting"
+                        >
+                          Smooth
+                        </button>
+                        <button
+                          disabled={pts.length === 0}
+                          onClick={() => {
+                            setArcBow(0);
+                            onUpdateRoadSplice(selectedRoad.id, []);
+                          }}
+                          className="col-span-2 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                          title="Remove all splice points and straighten road"
+                        >
+                          Straighten
+                        </button>
+                      </div>
+
+                      {/* Manual Splice Actions */}
+                      <div className="flex gap-1.5 border-t border-slate-200/80 pt-2">
+                        {onSetActiveTool && (
+                          <button
+                            onClick={() => onSetActiveTool('splice')}
+                            className="flex flex-1 items-center justify-center gap-1 rounded border border-slate-900 bg-slate-900 px-2 py-1 text-[10px] font-medium text-white hover:bg-slate-800"
+                          >
+                            <Spline className="h-3 w-3" /> Manual Splice
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            const g = getGeom();
+                            if (!g) return;
+                            const mid = sampleRoadAt(g, g.length * 0.5);
+                            onUpdateRoadSplice(
+                              selectedRoad.id,
+                              insertSplicePointOrdered(g, mid.x, mid.z),
+                            );
+                          }}
+                          className="flex flex-1 items-center justify-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          <Plus className="h-3 w-3" /> Add Midpoint
+                        </button>
+                      </div>
+
+                      {/* Existing Splice Control Points List */}
+                      {pts.length > 0 && (
+                        <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                          {pts.map((pt, idx) => (
+                            <div
+                              key={idx}
+                              className="flex items-center justify-between rounded border border-slate-200 bg-white px-2 py-1 text-[10px]"
+                            >
+                              <span className="font-mono-num text-slate-700">
+                                S{idx + 1} · ({pt.x.toFixed(1)}, {pt.z.toFixed(1)})
+                              </span>
+                              <button
+                                onClick={() =>
+                                  onUpdateRoadSplice(
+                                    selectedRoad.id,
+                                    pts.filter((_, i) => i !== idx),
+                                  )
+                                }
+                                className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                title="Delete splice point"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </section>
+            )}
+
+            {/* Selected Node Editor */}
+            {selectedNode && (
+              <section className="space-y-3 border-t border-slate-200 pt-4">
+                <div className="flex items-center justify-between">
+                  <input
+                    value={selectedNode.name}
+                    onChange={(e) => onUpdateNode(selectedNode.id, { name: e.target.value })}
+                    className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none"
+                  />
+                  <button
+                    onClick={onDeleteSelected}
+                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    title="Delete intersection"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-slate-500">Traffic Control Type</span>
+                  <select
+                    value={selectedNode.controlType}
+                    onChange={(e) => {
+                      const ct = e.target.value as ControlType;
+                      onUpdateNode(selectedNode.id, {
+                        controlType: ct,
+                        roundaboutRadius: ct === 'roundabout' ? selectedNode.roundaboutRadius ?? 11.5 : selectedNode.roundaboutRadius,
+                        roundaboutLanes: ct === 'roundabout' ? selectedNode.roundaboutLanes ?? 2 : selectedNode.roundaboutLanes,
+                      });
+                    }}
+                    className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                  >
+                    {CONTROL_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {selectedNode.controlType === 'roundabout' && (
+                  <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-600">Central Island Radius</span>
+                      <span className="font-mono-num font-semibold">
+                        {(selectedNode.roundaboutRadius ?? 11.5).toFixed(1)} m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={6}
+                      max={20}
+                      step={0.5}
+                      value={selectedNode.roundaboutRadius ?? 11.5}
+                      onChange={(e) =>
+                        onUpdateNode(selectedNode.id, { roundaboutRadius: Number(e.target.value) })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                )}
+
+                {selectedNode.controlType !== 'external' && selectedNode.controlType !== 'roundabout' && (
+                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-800">Bell-Mouth Finishings</span>
+                      <button
+                        onClick={() =>
+                          onUpdateNode(selectedNode.id, {
+                            tactileCurbs: selectedNode.tactileCurbs === false ? true : false,
+                          })
+                        }
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                          selectedNode.tactileCurbs !== false
+                            ? 'border-amber-600 bg-amber-50 text-amber-800'
+                            : 'border-slate-200 bg-white text-slate-500'
+                        }`}
+                        title="Toggle tactile drop-curb pedestrian ramps"
+                      >
+                        Tactile Ramps
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1">
+                      {([
+                        ['bell_mouth', 'Bell Mouth'],
+                        ['rounded', 'Standard'],
+                        ['square', 'Tight'],
+                      ] as const).map(([style, label]) => {
+                        const active = (selectedNode.cornerStyle ?? 'bell_mouth') === style;
+                        return (
+                          <button
+                            key={style}
+                            onClick={() => onUpdateNode(selectedNode.id, { cornerStyle: style })}
+                            className={`rounded border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                              active
+                                ? 'border-slate-900 bg-slate-900 text-white'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {(selectedNode.cornerStyle ?? 'bell_mouth') !== 'square' && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-600">Kerb Return Radius</span>
+                          <span className="font-mono-num font-semibold text-slate-900">
+                            {((selectedNode.cornerStyle ?? 'bell_mouth') === 'bell_mouth'
+                              ? (selectedNode.cornerRadius || 7.5) * 1.35
+                              : selectedNode.cornerRadius || 6.5
+                            ).toFixed(1)}{' '}
+                            m
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={3.5}
+                          max={15}
+                          step={0.5}
+                          value={selectedNode.cornerRadius || 7.5}
+                          onChange={(e) =>
+                            onUpdateNode(selectedNode.id, { cornerRadius: Number(e.target.value) })
+                          }
+                          className="w-full"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {selectedNode.controlType !== 'external' && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-slate-600">Traffic Islands</div>
+                    {onAutoIslands && (
+                      <button
+                        onClick={() => onAutoIslands(selectedNode.id)}
+                        className="flex w-full items-center justify-center gap-1 rounded border border-slate-900 bg-slate-900 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-slate-800"
+                      >
+                        Auto-Generate Islands
+                      </button>
+                    )}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={() => onAddQuickIsland(selectedNode.id, 'channelization')}
+                        className="flex items-center justify-center gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Plus className="h-3 w-3" /> Corner Island
+                      </button>
+                      <button
+                        onClick={() => onAddQuickIsland(selectedNode.id, 'refuge')}
+                        className="flex items-center justify-center gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Plus className="h-3 w-3" /> Refuge Island
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Selected Island Editor */}
+            {selectedIsland && (
+              <section className="space-y-3 border-t border-slate-200 pt-4">
+                <div className="flex items-center justify-between">
+                  <input
+                    value={selectedIsland.name}
+                    onChange={(e) => onUpdateIsland(selectedIsland.id, { name: e.target.value })}
+                    className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none"
+                  />
+                  <button
+                    onClick={onDeleteSelected}
+                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    title="Delete island"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Length (m)</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={20}
+                      step={0.5}
+                      value={selectedIsland.length}
+                      onChange={(e) => onUpdateIsland(selectedIsland.id, { length: Number(e.target.value) })}
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Width (m)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      step={0.5}
+                      value={selectedIsland.width}
+                      onChange={(e) => onUpdateIsland(selectedIsland.id, { width: Number(e.target.value) })}
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-600">Rotation</span>
+                    <span className="font-mono-num">
+                      {Math.round((selectedIsland.rotation * 180) / Math.PI)}°
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={5}
+                    value={Math.round((selectedIsland.rotation * 180) / Math.PI)}
+                    onChange={(e) =>
+                      onUpdateIsland(selectedIsland.id, {
+                        rotation: (Number(e.target.value) * Math.PI) / 180,
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-600">Turning / Corner Radius</span>
+                    <span className="font-mono-num">
+                      {(selectedIsland.cornerRadius ?? 1.2).toFixed(1)} m
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={6.0}
+                    step={0.2}
+                    value={selectedIsland.cornerRadius ?? 1.2}
+                    onChange={(e) =>
+                      onUpdateIsland(selectedIsland.id, { cornerRadius: Number(e.target.value) })
+                    }
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Shape</span>
+                    <select
+                      value={selectedIsland.shape ?? 'pill'}
+                      onChange={(e) =>
+                        onUpdateIsland(selectedIsland.id, {
+                          shape: e.target.value as TrafficIsland['shape'],
+                        })
+                      }
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                    >
+                      <option value="pill">Pill</option>
+                      <option value="teardrop">Teardrop</option>
+                      <option value="triangle">Triangle</option>
+                      <option value="rect">Rounded Rect</option>
+                    </select>
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Landscaping</span>
+                    <select
+                      value={selectedIsland.landscaping ?? (selectedIsland.hasTrees ? 'trees' : 'none')}
+                      onChange={(e) =>
+                        onUpdateIsland(selectedIsland.id, {
+                          landscaping: e.target.value as LandscapingStyle,
+                        })
+                      }
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                    >
+                      <option value="none">None</option>
+                      <option value="grass">Grass</option>
+                      <option value="bushes">Bushes</option>
+                      <option value="trees">Trees</option>
+                      <option value="mixed">Mixed</option>
+                    </select>
+                  </label>
+                </div>
+
+                <select
+                  value={selectedIsland.surface}
+                  onChange={(e) =>
+                    onUpdateIsland(selectedIsland.id, {
+                      surface: e.target.value as TrafficIsland['surface'],
+                    })
+                  }
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs"
+                >
+                  <option value="concrete">Concrete Curb</option>
+                  <option value="landscaped">Landscaped Turf</option>
+                  <option value="pavers">Textured Pavers</option>
+                  <option value="striped">Striped Gore</option>
+                </select>
+
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => onUpdateIsland(selectedIsland.id, { hasTrees: !selectedIsland.hasTrees })}
+                    className={`flex-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                      selectedIsland.hasTrees ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Trees
+                  </button>
+                  <button
+                    onClick={() => onUpdateIsland(selectedIsland.id, { hasBollards: !selectedIsland.hasBollards })}
+                    className={`flex-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                      selectedIsland.hasBollards ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Bollards
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* Empty hint when nothing selected */}
+            {!selectedRoad && !selectedNode && !selectedIsland && (
+              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/60 p-3 text-[11px] leading-relaxed text-slate-500">
+                Click any road, intersection, median, island, or vehicle in the 2D plan to inspect and modify its geometry, demand, or control settings.
+              </div>
+            )}
+
+            {/* Save / Export JSON + KML / KMZ (2D & 3D) */}
+            <section className="space-y-2 border-t border-slate-200 pt-4">
+              <div className="flex gap-2">
+                <button
+                  onClick={onExportJSON}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export JSON
+                </button>
+                <label className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50">
+                  <Upload className="h-3.5 w-3.5" /> Import JSON
+                  <input
+                    type="file"
+                    accept=".json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onImportJSON(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+              {(onExportKML || onExportKMZ) && (
+                <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700">
+                    <Globe className="h-3 w-3 text-sky-600" />
+                    Export to KML / KMZ (Google Earth)
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    <button
+                      onClick={() => onExportKML?.('2d')}
+                      className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      2D KML
+                    </button>
+                    <button
+                      onClick={() => onExportKMZ?.('2d')}
+                      className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      2D KMZ
+                    </button>
+                    <button
+                      onClick={() => onExportKML?.('3d')}
+                      className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      3D KML
+                    </button>
+                    <button
+                      onClick={() => onExportKMZ?.('3d')}
+                      className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      3D KMZ
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {/* ==================== WORLD TAB ==================== */}
+        {tab === 'world' && (
+          <WorldPanel
+            network={network}
+            snapshot={snapshot}
+            selection={selection}
+            activePlaceable={activePlaceable}
+            activeTool={activeTool}
+            riverDraftCount={riverDraftCount}
+            onSelectPlaceable={onSelectPlaceable}
+            onSetTool={onSetActiveTool || (() => {})}
+            onFinishRiver={onFinishRiver}
+            onCancelRiver={onCancelRiver}
+            onUpdateNetwork={onUpdateNetwork}
+            onAutoLandscape={onAutoLandscape}
+            onAddRiver={onAddRiver}
+            onAddInterchange={onAddInterchange}
+            onUpdateAsset={onUpdateAsset}
+            onUpdateProp={onUpdateProp}
+            onUpdateRiver={onUpdateRiver}
+            onDeleteSelected={onDeleteSelected}
+          />
+        )}
+
+        {/* ==================== SIGNALS TAB ==================== */}
+        {tab === 'signals' && (
+          <>
+            {signalNodes.length === 0 ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                This network has no signalized intersections (e.g., it uses a roundabout or stop control). Select an intersection in the Network tab to switch it to Signalized.
+              </div>
+            ) : (
+              <>
+                {signalNodes.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {signalNodes.map((sn) => (
+                      <button
+                        key={sn.id}
+                        onClick={() => onUpdateNode(sn.id, {})}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                          activeSignalNode?.id === sn.id
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {sn.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {activeSignalNode && (
+                  <SignalGantt
+                    node={activeSignalNode}
+                    roads={network.roads}
+                    cyclePos={snapshot.activePhaseByNode[activeSignalNode.id]?.cyclePos || 0}
+                    activePhaseIndex={snapshot.activePhaseByNode[activeSignalNode.id]?.phaseIndex || 0}
+                    activePhaseState={snapshot.activePhaseByNode[activeSignalNode.id]?.state || 'green'}
+                    activeRemaining={snapshot.activePhaseByNode[activeSignalNode.id]?.remaining || 0}
+                    onUpdatePlan={onUpdateSignalPlan}
+                    onOptimizeWebster={onOptimizeWebster}
+                  />
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {/* ==================== VEHICLES TAB ==================== */}
+        {tab === 'vehicles' && (
+          <>
+            {/* Color Mode + Randomize */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">Vehicle Colour Mode</span>
+                <button
+                  onClick={() => onRerandomizeColors(network.colorMode === 'realistic' ? 'random' : network.colorMode)}
+                  className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Shuffle className="h-3 w-3" /> Randomize
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {([
+                  ['realistic', 'Realistic'],
+                  ['random', 'Random'],
+                  ['vivid', 'Vivid'],
+                  ['class', 'By Class'],
+                  ['speed', 'Speed Map'],
+                ] as [VehicleColorMode, string][]).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    onClick={() => {
+                      onUpdateNetwork((n) => ({ ...n, colorMode: mode }));
+                      onRerandomizeColors(mode);
+                    }}
+                    className={`rounded border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                      network.colorMode === mode
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Custom Vehicle Control / Manual Drive */}
+            <section className="space-y-2.5 border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">Custom Vehicle Control</span>
+                {manualVehicleId !== null && (
+                  <button
+                    onClick={() => onToggleManualVehicle(null)}
+                    className="rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+                  >
+                    Release Drive
+                  </button>
+                )}
+              </div>
+
+              {selectedVehicle ? (
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="font-medium text-slate-900">
+                      #{selectedVehicle.id} · {VEHICLE_CLASSES[selectedVehicle.classId].name}
+                    </div>
+                    <span className="font-mono-num text-[11px] text-slate-600">
+                      {(selectedVehicle.speed * 3.6).toFixed(1)} km/h
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() =>
+                        onToggleManualVehicle(
+                          selectedVehicle.isManual ? null : selectedVehicle.id,
+                        )
+                      }
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                        selectedVehicle.isManual
+                          ? 'bg-sky-600 text-white hover:bg-sky-700'
+                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      <Gamepad2 className="h-3.5 w-3.5" />
+                      {selectedVehicle.isManual ? 'Driving (WASD / Arrows)' : 'Drive This Vehicle'}
+                    </button>
+                    <input
+                      type="color"
+                      value={selectedVehicle.color}
+                      onChange={(e) =>
+                        onCustomizeVehicle(selectedVehicle.id, { color: e.target.value })
+                      }
+                      className="h-7 w-9 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
+                      title="Custom vehicle paint"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-600">Custom Max Speed</span>
+                      <span className="font-mono-num">
+                        {Math.round(
+                          selectedVehicle.customMaxSpeedKmh ??
+                            VEHICLE_CLASSES[selectedVehicle.classId].maxSpeedKmh,
+                        )}{' '}
+                        km/h
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={15}
+                      max={140}
+                      step={5}
+                      value={
+                        selectedVehicle.customMaxSpeedKmh ??
+                        VEHICLE_CLASSES[selectedVehicle.classId].maxSpeedKmh
+                      }
+                      onChange={(e) =>
+                        onCustomizeVehicle(selectedVehicle.id, {
+                          customMaxSpeedKmh: Number(e.target.value),
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+
+                  {selectedVehicle.isManual && (
+                    <div className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] text-sky-900">
+                      Use <b>W / S</b> or <b>↑ / ↓</b> for throttle &amp; brake, <b>A / D</b> or <b>← / →</b> to steer, <b>Shift</b> to boost.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-[11px] text-slate-500">
+                    Click any vehicle in 2D/3D to inspect or drive, or spawn one now:
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['car', 'bus', 'truck_semi', 'motorcycle', 'emergency', 'bicycle'] as VehicleClassId[]).map(
+                      (cid) => (
+                        <button
+                          key={cid}
+                          onClick={() => onSpawnCustomVehicle(cid, cid === 'car' || cid === 'emergency')}
+                          className="rounded border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          + {VEHICLE_CLASSES[cid].shortName}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* All 9 Vehicle Classes Mix */}
+            <section className="space-y-2.5 border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">Fleet Class Mix</span>
+                <span className="font-mono-num text-[10px] text-slate-500">Sum {totalMix}%</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1">
+                {Object.entries(FLEET_MIX_PRESETS).map(([k, preset]) => (
+                  <button
+                    key={k}
+                    onClick={() =>
+                      onUpdateNetwork((n) => ({ ...n, fleetMix: { ...preset.mix } }))
+                    }
+                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2 pt-1">
+                {VEHICLE_CLASS_LIST.map((cid) => {
+                  const spec = VEHICLE_CLASSES[cid];
+                  const val = network.fleetMix[cid] ?? 0;
+                  return (
+                    <div key={cid} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="h-2.5 w-2.5 rounded-sm"
+                            style={{ backgroundColor: spec.classColor }}
+                          />
+                          <span className="font-medium text-slate-800">{spec.name}</span>
+                          <span className="font-mono-num text-[10px] text-slate-400">
+                            {spec.length}m · PCE {spec.pce}
+                          </span>
+                        </div>
+                        <span className="font-mono-num font-semibold text-slate-900">{val}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={80}
+                        step={1}
+                        value={val}
+                        onChange={(e) =>
+                          onUpdateNetwork((n) => ({
+                            ...n,
+                            fleetMix: { ...n.fleetMix, [cid]: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Agent Resizing (Varying lengths/widths/heights per vehicle class) */}
+            <section className="space-y-2.5 border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">Agent Resizing</span>
+                <button
+                  onClick={() =>
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      fleetSizeMultipliers: undefined,
+                      vehicleLengthVariance: 0.1,
+                    }))
+                  }
+                  className="flex items-center gap-0.5 text-[10px] font-medium text-slate-500 hover:text-slate-900"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" /> Reset
+                </button>
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">Random Length Variance</span>
+                  <span className="font-mono-num">
+                    ±{Math.round((network.vehicleLengthVariance ?? 0.1) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.3}
+                  step={0.02}
+                  value={network.vehicleLengthVariance ?? 0.1}
+                  onChange={(e) =>
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      vehicleLengthVariance: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1.5">
+                {(['car', 'bus', 'truck_su', 'truck_semi', 'van'] as VehicleClassId[]).map((cid) => {
+                  const spec = VEHICLE_CLASSES[cid];
+                  const mult = network.fleetSizeMultipliers?.[cid] ?? {
+                    length: 1,
+                    width: 1,
+                    height: 1,
+                  };
+                  const setMult = (patch: Partial<{ length: number; width: number; height: number }>) =>
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      fleetSizeMultipliers: {
+                        ...(n.fleetSizeMultipliers || {}),
+                        [cid]: { ...mult, ...patch },
+                      },
+                    }));
+                  return (
+                    <div key={cid} className="space-y-1 rounded border border-slate-200 bg-slate-50 p-1.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-semibold text-slate-800">{spec.shortName}</span>
+                        <span className="font-mono-num text-slate-500">
+                          {(spec.length * mult.length).toFixed(1)}×{(spec.width * mult.width).toFixed(1)}×{(spec.height * mult.height).toFixed(1)}m
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <label className="space-y-0.5">
+                          <span className="text-[9px] text-slate-500">L {mult.length.toFixed(1)}×</span>
+                          <input
+                            type="range"
+                            min={0.6}
+                            max={1.8}
+                            step={0.05}
+                            value={mult.length}
+                            onChange={(e) => setMult({ length: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[9px] text-slate-500">W {mult.width.toFixed(1)}×</span>
+                          <input
+                            type="range"
+                            min={0.75}
+                            max={1.4}
+                            step={0.05}
+                            value={mult.width}
+                            onChange={(e) => setMult({ width: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[9px] text-slate-500">H {mult.height.toFixed(1)}×</span>
+                          <input
+                            type="range"
+                            min={0.7}
+                            max={1.6}
+                            step={0.05}
+                            value={mult.height}
+                            onChange={(e) => setMult({ height: Number(e.target.value) })}
+                            className="w-full"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* IDM Car-Following Model */}
+            <section className="space-y-2.5 border-t border-slate-200 pt-4">
+              <div className="font-semibold text-slate-900">Driver Behavior (IDM)</div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">Safe Time Headway (T)</span>
+                  <span className="font-mono-num">{network.driverParams.timeHeadway.toFixed(2)} s</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.7}
+                  max={2.8}
+                  step={0.05}
+                  value={network.driverParams.timeHeadway}
+                  onChange={(e) =>
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      driverParams: { ...n.driverParams, timeHeadway: Number(e.target.value) },
+                    }))
+                  }
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">Standstill Jam Gap (s0)</span>
+                  <span className="font-mono-num">{network.driverParams.minGap.toFixed(1)} m</span>
+                </div>
+                <input
+                  type="range"
+                  min={1.0}
+                  max={6.0}
+                  step={0.2}
+                  value={network.driverParams.minGap}
+                  onChange={(e) =>
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      driverParams: { ...n.driverParams, minGap: Number(e.target.value) },
+                    }))
+                  }
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-600">Aggression / Accel Scale</span>
+                  <span className="font-mono-num">{network.driverParams.accelScale.toFixed(2)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.8}
+                  step={0.05}
+                  value={network.driverParams.accelScale}
+                  onChange={(e) =>
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      driverParams: { ...n.driverParams, accelScale: Number(e.target.value) },
+                    }))
+                  }
+                  className="w-full"
+                />
+              </div>
+            </section>
+          </>
+        )}
+
+        {/* ==================== CAPACITY & LOS TAB ==================== */}
+        {tab === 'analysis' && (
+          <>
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="font-semibold text-slate-900">HCM Capacity &amp; LOS</div>
+                <div className="text-[11px] text-slate-500">HCM 6th/7th Ed. Delay Methodology</div>
+              </div>
+              <button
+                onClick={onExportCSV}
+                className="flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" /> CSV
+              </button>
+            </div>
+
+            {/* Key KPI Grid */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="text-[10px] text-slate-500">Overall Network LOS</div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span
+                    className="font-mono-num text-xl font-bold"
+                    style={{ color: LOS_COLORS[snapshot.overallLOS].hex }}
+                  >
+                    {snapshot.overallLOS}
+                  </span>
+                  <span className="truncate text-[10px] text-slate-600">
+                    {LOS_COLORS[snapshot.overallLOS].label}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="text-[10px] text-slate-500">Avg Control Delay</div>
+                <div className="font-mono-num mt-1 text-xl font-bold text-slate-900">
+                  {snapshot.avgDelaySec.toFixed(1)}
+                  <span className="ml-0.5 text-[11px] font-normal text-slate-500">s/veh</span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="text-[10px] text-slate-500">Live Throughput</div>
+                <div className="font-mono-num mt-1 text-base font-semibold text-slate-900">
+                  {snapshot.throughputVph}
+                  <span className="ml-1 text-[10px] font-normal text-slate-500">veh/h</span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="text-[10px] text-slate-500">Avg Speed / Queue</div>
+                <div className="font-mono-num mt-1 text-base font-semibold text-slate-900">
+                  {snapshot.avgSpeedKmh.toFixed(0)} km/h
+                  <span className="ml-1 text-[10px] font-normal text-slate-500">
+                    · {snapshot.stoppedCount}q
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Delay & Speed Sparkline */}
+            {snapshot.delayHistory.length > 2 && (
+              <div className="space-y-1.5 border-t border-slate-200 pt-3">
+                <div className="flex justify-between text-[11px]">
+                  <span className="font-medium text-slate-700">Live Avg Speed (km/h)</span>
+                  <span className="font-mono-num text-slate-500">
+                    Last {snapshot.delayHistory.length * 2}s
+                  </span>
+                </div>
+                <svg viewBox="0 0 280 56" className="h-14 w-full rounded border border-slate-200 bg-slate-50">
+                  <polyline
+                    fill="none"
+                    stroke="#0284c7"
+                    strokeWidth="2"
+                    points={snapshot.delayHistory
+                      .map((pt, i) => {
+                        const x = (i / Math.max(1, snapshot.delayHistory.length - 1)) * 272 + 4;
+                        const y = 50 - Math.min(44, (pt.speed / 70) * 44);
+                        return `${x},${y}`;
+                      })
+                      .join(' ')}
+                  />
+                </svg>
+              </div>
+            )}
+
+            {/* Per-Intersection HCM Approach Tables */}
+            <div className="space-y-4 border-t border-slate-200 pt-3">
+              {snapshot.intersections.map((inter) => {
+                const li = LOS_COLORS[inter.overallLOS];
+                return (
+                  <div key={inter.nodeId} className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-semibold text-slate-900">{inter.nodeName}</div>
+                        <div className="font-mono-num text-[10px] text-slate-500">
+                          {inter.controlType.toUpperCase()} · v/c {inter.overallVC.toFixed(2)} · HV {inter.heavyVehiclePct.toFixed(1)}%
+                        </div>
+                      </div>
+                      <span
+                        className="font-mono-num rounded px-2 py-0.5 text-[11px] font-bold"
+                        style={{ backgroundColor: li.bg, color: li.text }}
+                      >
+                        LOS {inter.overallLOS} · {inter.overallDelay.toFixed(1)}s
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto rounded border border-slate-200">
+                      <table className="w-full text-left text-[10px]">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                          <tr>
+                            <th className="px-2 py-1.5 font-medium">App</th>
+                            <th className="px-1.5 py-1.5 text-right font-medium">v/c</th>
+                            <th className="px-1.5 py-1.5 text-right font-medium">Cap</th>
+                            <th className="px-1.5 py-1.5 text-right font-medium">Delay</th>
+                            <th className="px-1.5 py-1.5 text-right font-medium">Q95</th>
+                            <th className="px-2 py-1.5 text-center font-medium">LOS</th>
+                          </tr>
+                        </thead>
+                        <tbody className="font-mono-num divide-y divide-slate-100">
+                          {inter.approaches.map((a) => {
+                            const ac = LOS_COLORS[a.los];
+                            return (
+                              <tr key={`${a.roadId}_${a.directionLabel}`} className="hover:bg-slate-50">
+                                <td className="px-2 py-1.5 font-sans font-medium text-slate-800">
+                                  {a.directionLabel}
+                                  <span className="ml-1 font-mono-num text-[9px] text-slate-400">
+                                    {a.lanes}L
+                                  </span>
+                                </td>
+                                <td
+                                  className={`px-1.5 py-1.5 text-right font-semibold ${
+                                    a.vcRatio > 1 ? 'text-rose-700' : a.vcRatio > 0.85 ? 'text-amber-700' : 'text-slate-700'
+                                  }`}
+                                >
+                                  {a.vcRatio.toFixed(2)}
+                                </td>
+                                <td className="px-1.5 py-1.5 text-right text-slate-600">{a.capacityVph}</td>
+                                <td className="px-1.5 py-1.5 text-right text-slate-800">{a.controlDelay.toFixed(1)}s</td>
+                                <td className="px-1.5 py-1.5 text-right text-slate-600">{a.queue95Veh.toFixed(1)}</td>
+                                <td className="px-2 py-1.5 text-center">
+                                  <span
+                                    className="inline-block min-w-[18px] rounded px-1 py-0.5 text-[10px] font-bold"
+                                    style={{ backgroundColor: ac.bg, color: ac.text }}
+                                  >
+                                    {a.los}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Intersection Conflict Points Summary */}
+            {(() => {
+              const conflicts = snapshot.conflicts || [];
+              const crossing = conflicts.filter((c) => c.kind === 'crossing').length;
+              const merging = conflicts.filter((c) => c.kind === 'merging').length;
+              const diverging = conflicts.filter((c) => c.kind === 'diverging').length;
+              return (
+                <div className="space-y-2 border-t border-slate-200 pt-3">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-900">
+                    <Crosshair className="h-3.5 w-3.5 text-rose-600" />
+                    Conflict Areas ({conflicts.length})
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-center">
+                    <div className="rounded border border-rose-200 bg-rose-50 px-1.5 py-1">
+                      <div className="font-mono-num text-sm font-bold text-rose-700">{crossing}</div>
+                      <div className="text-[9px] text-rose-800">Crossing</div>
+                    </div>
+                    <div className="rounded border border-amber-200 bg-amber-50 px-1.5 py-1">
+                      <div className="font-mono-num text-sm font-bold text-amber-700">{merging}</div>
+                      <div className="text-[9px] text-amber-800">Merging</div>
+                    </div>
+                    <div className="rounded border border-sky-200 bg-sky-50 px-1.5 py-1">
+                      <div className="font-mono-num text-sm font-bold text-sky-700">{diverging}</div>
+                      <div className="text-[9px] text-sky-800">Diverging</div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* HCM Threshold Reference */}
+            <div className="space-y-1 border-t border-slate-200 pt-3 text-[10px] text-slate-500">
+              <div className="font-medium text-slate-700">HCM Signalized LOS Thresholds (s/veh)</div>
+              <div className="font-mono-num grid grid-cols-3 gap-x-2 gap-y-0.5">
+                <span>A: ≤ 10s</span>
+                <span>B: 10–20s</span>
+                <span>C: 20–35s</span>
+                <span>D: 35–55s</span>
+                <span>E: 55–80s</span>
+                <span>F: &gt; 80s</span>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};
