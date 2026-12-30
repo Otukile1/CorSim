@@ -23,13 +23,24 @@ import {
   AlertTriangle,
   BarChart3,
   Signpost,
+  Undo2,
+  Redo2,
+  FolderOpen,
+  FilePlus2,
+  Save,
+  SaveAll,
+  Globe,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { InspectorPanel } from './components/InspectorPanel';
 import { Viewport2D } from './components/Viewport2D';
 import { Viewport3D } from './components/Viewport3D';
+import { LeftToolPallets } from './components/LeftToolPallets';
+import { GlobeLocationPicker } from './components/GlobeLocationPicker';
 import {
   cloneNetwork,
-  createPresetFourWayArterial,
+  createBlankNetwork,
   LOS_COLORS,
   NETWORK_PRESETS,
 } from './data/presets';
@@ -79,14 +90,14 @@ function loadInitialNetwork(): TrafficNetwork {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as TrafficNetwork;
-      if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.roads) && parsed.nodes.length >= 2) {
+      if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.roads)) {
         return parsed;
       }
     }
   } catch {
     // ignore corrupted storage
   }
-  return createPresetFourWayArterial();
+  return createBlankNetwork();
 }
 
 function formatClock(sec: number): string {
@@ -98,16 +109,22 @@ function formatClock(sec: number): string {
 }
 
 export default function App() {
-  const [network, setNetwork] = useState<TrafficNetwork>(() => loadInitialNetwork());
+  const [network, setNetworkState] = useState<TrafficNetwork>(() => loadInitialNetwork());
+  const [undoStack, setUndoStack] = useState<TrafficNetwork[]>([]);
+  const [redoStack, setRedoStack] = useState<TrafficNetwork[]>([]);
   const [networkVersion, setNetworkVersion] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>('2d');
   const [siteDisplayMode, setSiteDisplayMode] = useState<SiteDisplayMode>('off');
   const losMode = siteDisplayMode !== 'off';
   const showStreetNames = network.showStreetNames !== false;
+  const showConnectors = network.showConnectors !== false;
   const [activeTool, setActiveTool] = useState<EditorTool>('select');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('network');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [selection, setSelection] = useState<SelectionTarget | null>(null);
+  const [selections, setSelections] = useState<SelectionTarget[]>([]);
+  const [globePickerOpen, setGlobePickerOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [activePlaceable, setActivePlaceable] = useState<PlaceableKind>({
     category: 'asset',
     type: 'light_solar',
@@ -116,6 +133,53 @@ export default function App() {
   const [riverDraftPoints, setRiverDraftPoints] = useState<{ x: number; z: number }[]>([]);
   const [playing, setPlaying] = useState(true);
   const [simSpeed, setSimSpeed] = useState(1);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const skipUndoRef = useRef(false);
+  const lastUndoPushRef = useRef(0);
+
+  const setNetwork = useCallback(
+    (action: React.SetStateAction<TrafficNetwork>, recordUndo = true) => {
+      setNetworkState((prev) => {
+        const next = typeof action === 'function' ? (action as (p: TrafficNetwork) => TrafficNetwork)(prev) : action;
+        if (next === prev) return prev;
+        if (recordUndo && !skipUndoRef.current) {
+          const now = Date.now();
+          if (now - lastUndoPushRef.current > 220) {
+            setUndoStack((stk) => [...stk.slice(-39), cloneNetwork(prev)]);
+            setRedoStack([]);
+            lastUndoPushRef.current = now;
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stk) => {
+      if (stk.length === 0) return stk;
+      const prevNet = stk[stk.length - 1];
+      setRedoStack((r) => [...r.slice(-39), cloneNetwork(network)]);
+      skipUndoRef.current = true;
+      setNetworkState(prevNet);
+      window.setTimeout(() => { skipUndoRef.current = false; }, 0);
+      return stk.slice(0, -1);
+    });
+  }, [network]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stk) => {
+      if (stk.length === 0) return stk;
+      const nextNet = stk[stk.length - 1];
+      setUndoStack((u) => [...u.slice(-39), cloneNetwork(network)]);
+      skipUndoRef.current = true;
+      setNetworkState(nextNet);
+      window.setTimeout(() => { skipUndoRef.current = false; }, 0);
+      return stk.slice(0, -1);
+    });
+  }, [network]);
 
   const simRef = useRef<TrafficSimulation>(null as unknown as TrafficSimulation);
   if (!simRef.current) {
@@ -209,6 +273,44 @@ export default function App() {
         if (k === 'shift') { manualInputRef.current.boost = true; return; }
       }
 
+      if ((e.ctrlKey || e.metaKey) && k === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && k === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selections.length > 0 || selection) {
+          e.preventDefault();
+          const targets = selections.length > 0 ? selections : selection ? [selection] : [];
+          setNetwork((prev) => {
+            const nodeIds = new Set(targets.filter((t) => t.kind === 'node').map((t) => t.id));
+            const roadIds = new Set(targets.filter((t) => t.kind === 'road').map((t) => t.id));
+            const islandIds = new Set(targets.filter((t) => t.kind === 'island').map((t) => t.id));
+            const assetIds = new Set(targets.filter((t) => t.kind === 'asset').map((t) => t.id));
+            const propIds = new Set(targets.filter((t) => t.kind === 'prop').map((t) => t.id));
+            const riverIds = new Set(targets.filter((t) => t.kind === 'river').map((t) => t.id));
+            return {
+              ...prev,
+              nodes: prev.nodes.filter((n) => !nodeIds.has(n.id)),
+              roads: prev.roads.filter((r) => !roadIds.has(r.id) && !nodeIds.has(r.fromNodeId) && !nodeIds.has(r.toNodeId)),
+              islands: prev.islands.filter((i) => !islandIds.has(i.id)),
+              assets: (prev.assets || []).filter((a) => !assetIds.has(a.id)),
+              envProps: (prev.envProps || []).filter((p) => !propIds.has(p.id)),
+              rivers: (prev.rivers || []).filter((r) => !riverIds.has(r.id)),
+            };
+          });
+          setSelections([]);
+          setSelection(null);
+          return;
+        }
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         setPlaying((p) => !p);
@@ -238,7 +340,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, []);
+  }, [handleUndo, handleRedo, selection, selections, setNetwork]);
 
   const handleLoadPreset = useCallback((presetId: string) => {
     const found = NETWORK_PRESETS.find((p) => p.id === presetId);
@@ -417,7 +519,7 @@ export default function App() {
         shoulderWidth: 1.2,
         medianType: 'raised',
         medianWidth: 1.8,
-        volumeForward: 480,
+        volumeForward: 0,
         volumeBackward: 0,
         turnSplitForward: { left: 20, through: 60, right: 20 },
         turnSplitBackward: { left: 20, through: 60, right: 20 },
@@ -617,7 +719,10 @@ export default function App() {
           x,
           z,
           rotation: 0,
-          length: type === 'guardrail' ? 12 : undefined,
+          length: type === 'guardrail' ? 12 : type === 'bus_stop' ? 16 : undefined,
+          width: type === 'bus_stop' ? 3.4 : undefined,
+          waitingCount: type === 'bus_stop' ? 3 : undefined,
+          mergedWithRoad: type === 'bus_stop' ? true : undefined,
           height:
             type === 'signal_mast'
               ? 6.6
@@ -640,7 +745,7 @@ export default function App() {
           z,
           rotation: 0,
           scale: 1,
-          width: type === 'grass_patch' ? 28 : type.startsWith('building_') ? 16 : undefined,
+          width: type === 'grass_patch' ? 28 : type.startsWith('building_') ? 16 : type === 'billboard' ? 8 : undefined,
           depth: type === 'grass_patch' ? 22 : type.startsWith('building_') ? 14 : undefined,
           height:
             type === 'building_tower'
@@ -649,7 +754,10 @@ export default function App() {
                 ? 16
                 : type === 'building_low'
                   ? 7.5
-                  : undefined,
+                  : type === 'billboard'
+                    ? 6.5
+                    : undefined,
+          text: type === 'billboard' ? 'DRIVE SAFE' : undefined,
           color:
             type === 'building_tower'
               ? '#94a3b8'
@@ -748,37 +856,110 @@ export default function App() {
     }));
   }, []);
 
-  const handleDeleteSelected = useCallback(() => {
-    if (!selection) return;
+  const handleDeleteTarget = useCallback((target: SelectionTarget) => {
     setNetwork((prev) => {
-      if (selection.kind === 'island') {
-        return { ...prev, islands: prev.islands.filter((i) => i.id !== selection.id) };
+      if (target.kind === 'island') {
+        return { ...prev, islands: prev.islands.filter((i) => i.id !== target.id) };
       }
-      if (selection.kind === 'asset') {
-        return { ...prev, assets: (prev.assets || []).filter((a) => a.id !== selection.id) };
+      if (target.kind === 'asset') {
+        return { ...prev, assets: (prev.assets || []).filter((a) => a.id !== target.id) };
       }
-      if (selection.kind === 'prop') {
-        return { ...prev, envProps: (prev.envProps || []).filter((p) => p.id !== selection.id) };
+      if (target.kind === 'prop') {
+        return { ...prev, envProps: (prev.envProps || []).filter((p) => p.id !== target.id) };
       }
-      if (selection.kind === 'river') {
-        return { ...prev, rivers: (prev.rivers || []).filter((r) => r.id !== selection.id) };
+      if (target.kind === 'river') {
+        return { ...prev, rivers: (prev.rivers || []).filter((r) => r.id !== target.id) };
       }
-      if (selection.kind === 'road') {
-        return { ...prev, roads: prev.roads.filter((r) => r.id !== selection.id) };
+      if (target.kind === 'road') {
+        return { ...prev, roads: prev.roads.filter((r) => r.id !== target.id) };
       }
-      if (selection.kind === 'node') {
+      if (target.kind === 'node') {
         return {
           ...prev,
-          nodes: prev.nodes.filter((n) => n.id !== selection.id),
+          nodes: prev.nodes.filter((n) => n.id !== target.id),
           roads: prev.roads.filter(
-            (r) => r.fromNodeId !== selection.id && r.toNodeId !== selection.id,
+            (r) => r.fromNodeId !== target.id && r.toNodeId !== target.id,
           ),
         };
       }
       return prev;
     });
+    setSelection((cur) => (cur?.kind === target.kind && cur.id === target.id ? null : cur));
+    setSelections((cur) => cur.filter((s) => !(s.kind === target.kind && s.id === target.id)));
+  }, [setNetwork]);
+
+  const handleDeleteMultiple = useCallback(() => {
+    const targets = selections.length > 0 ? selections : selection ? [selection] : [];
+    if (targets.length === 0) return;
+    setNetwork((prev) => {
+      const nodeIds = new Set(targets.filter((t) => t.kind === 'node').map((t) => t.id));
+      const roadIds = new Set(targets.filter((t) => t.kind === 'road').map((t) => t.id));
+      const islandIds = new Set(targets.filter((t) => t.kind === 'island').map((t) => t.id));
+      const assetIds = new Set(targets.filter((t) => t.kind === 'asset').map((t) => t.id));
+      const propIds = new Set(targets.filter((t) => t.kind === 'prop').map((t) => t.id));
+      const riverIds = new Set(targets.filter((t) => t.kind === 'river').map((t) => t.id));
+      return {
+        ...prev,
+        nodes: prev.nodes.filter((n) => !nodeIds.has(n.id)),
+        roads: prev.roads.filter((r) => !roadIds.has(r.id) && !nodeIds.has(r.fromNodeId) && !nodeIds.has(r.toNodeId)),
+        islands: prev.islands.filter((i) => !islandIds.has(i.id)),
+        assets: (prev.assets || []).filter((a) => !assetIds.has(a.id)),
+        envProps: (prev.envProps || []).filter((p) => !propIds.has(p.id)),
+        rivers: (prev.rivers || []).filter((r) => !riverIds.has(r.id)),
+      };
+    });
+    setSelections([]);
     setSelection(null);
-  }, [selection]);
+  }, [selection, selections, setNetwork]);
+
+  const handleMoveMultiple = useCallback((dx: number, dz: number) => {
+    if (selections.length === 0) return;
+    setNetwork((prev) => {
+      const nodeIds = new Set(selections.filter((t) => t.kind === 'node').map((t) => t.id));
+      const islandIds = new Set(selections.filter((t) => t.kind === 'island').map((t) => t.id));
+      const assetIds = new Set(selections.filter((t) => t.kind === 'asset').map((t) => t.id));
+      const propIds = new Set(selections.filter((t) => t.kind === 'prop').map((t) => t.id));
+      return {
+        ...prev,
+        nodes: prev.nodes.map((n) => (nodeIds.has(n.id) ? { ...n, x: n.x + dx, z: n.z + dz } : n)),
+        islands: prev.islands.map((i) => (islandIds.has(i.id) ? { ...i, x: i.x + dx, z: i.z + dz } : i)),
+        assets: (prev.assets || []).map((a) => (assetIds.has(a.id) ? { ...a, x: a.x + dx, z: a.z + dz } : a)),
+        envProps: (prev.envProps || []).map((p) => (propIds.has(p.id) ? { ...p, x: p.x + dx, z: p.z + dz } : p)),
+      };
+    }, false);
+  }, [selections, setNetwork]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!selection) return;
+    handleDeleteTarget(selection);
+  }, [selection, handleDeleteTarget]);
+
+  const handleNewProject = useCallback(() => {
+    const blank = createBlankNetwork();
+    setNetworkState(blank);
+    setUndoStack([]);
+    setRedoStack([]);
+    simRef.current.updateNetwork(blank, false);
+    setSelection(null);
+    setSelections([]);
+    setNetworkVersion((v) => v + 1);
+    setProjectMenuOpen(false);
+  }, []);
+
+  const handleSaveProjectAs = useCallback(() => {
+    const suggested = window.prompt('Save project as:', network.name || 'CorSim Project');
+    if (!suggested) return;
+    const renamed = { ...network, name: suggested.trim() };
+    setNetworkState(renamed);
+    const blob = new Blob([JSON.stringify(cloneNetwork(renamed), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${renamed.name.toLowerCase().replace(/\s+/g, '-')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setProjectMenuOpen(false);
+  }, [network]);
 
   const handleUpdateSignalPlan = useCallback((nodeId: string, plan: SignalPlan) => {
     setNetwork((prev) => ({
@@ -900,11 +1081,94 @@ export default function App() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-100 text-slate-900">
       {/* Compact Single-Row Top Bar */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4">
-        {/* Zone 1: Clean single-element Brand wordmark */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 1: Brand + Project Menu + Undo/Redo */}
+        <div className="relative flex items-center gap-2 shrink-0">
           <span className="text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap">
             CorSim
           </span>
+          <button
+            onClick={() => setProjectMenuOpen((v) => !v)}
+            className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span>Project</span>
+          </button>
+          {projectMenuOpen && (
+            <div className="absolute top-10 left-0 z-50 w-48 rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-xl">
+              <button
+                onClick={handleNewProject}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+              >
+                <FilePlus2 className="h-3.5 w-3.5 text-slate-500" /> New Project (Blank)
+              </button>
+              <button
+                onClick={() => { fileInputRef.current?.click(); setProjectMenuOpen(false); }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-slate-500" /> Open Project...
+              </button>
+              <button
+                onClick={() => { handleExportJSON(); setProjectMenuOpen(false); }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+              >
+                <Save className="h-3.5 w-3.5 text-slate-500" /> Save Project
+              </button>
+              <button
+                onClick={handleSaveProjectAs}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+              >
+                <SaveAll className="h-3.5 w-3.5 text-slate-500" /> Save Project As...
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              <div className="px-3 py-1 text-[9.5px] font-semibold uppercase text-slate-400">Load Sample</div>
+              {NETWORK_PRESETS.slice(0, 3).map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => { handleLoadPreset(p.id); setProjectMenuOpen(false); }}
+                  className="block w-full px-3 py-1 text-left text-[11px] text-slate-700 hover:bg-slate-100"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleImportJSON(f);
+              e.target.value = '';
+            }}
+          />
+          <div className="flex items-center gap-0.5 border-l border-slate-200 pl-2">
+            <button
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="Undo (Ctrl+Z)"
+              className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title="Redo (Ctrl+Y)"
+              className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <button
+            onClick={() => setGlobePickerOpen(true)}
+            title="Pick World Location / Satellite Map"
+            className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50 sm:flex"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>Map</span>
+          </button>
         </div>
 
         {/* Zone 2: View Switcher + LHD/RHD Quick Toggle */}
@@ -1016,6 +1280,19 @@ export default function App() {
           </button>
 
           <button
+            onClick={() => setNetwork((n) => ({ ...n, showConnectors: n.showConnectors === false }))}
+            className={`hidden items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors xl:flex ${
+              showConnectors
+                ? 'border-indigo-700 bg-indigo-600 text-white'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+            title="Show or Hide Intersection Connectors"
+          >
+            {showConnectors ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            <span>Conn</span>
+          </button>
+
+          <button
             onClick={() => {
               const nextMode: VehicleColorMode = network.colorMode === 'random' ? 'realistic' : 'random';
               setNetwork((n) => ({ ...n, colorMode: nextMode }));
@@ -1089,43 +1366,24 @@ export default function App() {
 
       {/* Main Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Slender Left Engineering Tool Rail (visible in 2D / Split) */}
+        {/* Left Tool Pallets (Road, Intersection, Auxiliary, Misc, Demand) */}
         {(viewMode === '2d' || viewMode === 'split') && (
-          <nav className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-slate-200 bg-white py-2">
-            {([
-              ['select', 'Select / Inspect', MousePointer2],
-              ['road', 'Build Multilane Road', Route],
-              ['splice', 'Splice Road Curve', Spline],
-              ['node', 'Add Intersection Node', CircleDot],
-              ['median', 'Cycle Road Median', Columns2],
-              ['island', 'Place Traffic Island', Trees],
-              ['place', 'Place Signal / Light / Prop', Building2],
-              ['river', 'Draw River Channel', Waves],
-              ['pan', 'Pan Viewport', Hand],
-            ] as const).map(([tool, label, Icon]) => {
-              const active = activeTool === tool;
-              return (
-                <button
-                  key={tool}
-                  onClick={() => {
-                    setActiveTool(tool);
-                    if (tool === 'place' || tool === 'river') {
-                      setInspectorTab('world');
-                      setInspectorOpen(true);
-                    }
-                  }}
-                  title={label}
-                  className={`flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
-                    active
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                </button>
-              );
-            })}
-          </nav>
+          <LeftToolPallets
+            activeTool={activeTool}
+            activePlaceable={activePlaceable}
+            network={network}
+            onSetTool={setActiveTool}
+            onSelectPlaceable={setActivePlaceable}
+            onUpdateNetwork={(updater) => setNetwork(updater)}
+            onOpenDemand={() => { setInspectorTab('demand'); setInspectorOpen(true); }}
+            onOpenInterchange={handleAddInterchange}
+            onOpenProperties={() => { setInspectorTab('network'); setInspectorOpen(true); }}
+            onAutoIslands={() => {
+              const target = selection?.kind === 'node' ? selection.id : network.nodes.find((n) => n.controlType !== 'external')?.id;
+              if (target) handleAutoIslands(target);
+            }}
+            onAutoLandscape={handleAutoLandscape}
+          />
         )}
 
         {/* Primary Canvas Area */}
@@ -1138,7 +1396,14 @@ export default function App() {
               activePlaceable={activePlaceable}
               riverDraftPoints={riverDraftPoints}
               selection={selection}
+              selections={selections}
               onSelect={setSelection}
+              onMultiSelect={setSelections}
+              onMoveMultiple={handleMoveMultiple}
+              onUpdateRoad={handleUpdateRoad}
+              onUpdateNode={handleUpdateNode}
+              onDeleteTarget={handleDeleteTarget}
+              onDeleteMultiple={handleDeleteMultiple}
               onAddNode={handleAddNode}
               onConnectRoad={handleConnectRoad}
               onAddIsland={handleAddIsland}
@@ -1157,6 +1422,7 @@ export default function App() {
               losMode={losMode}
               siteDisplayMode={siteDisplayMode}
               showStreetNames={showStreetNames}
+              showConnectors={showConnectors}
               onToggleStreetNames={handleToggleStreetNames}
             />
           )}
@@ -1184,7 +1450,14 @@ export default function App() {
                 activePlaceable={activePlaceable}
                 riverDraftPoints={riverDraftPoints}
                 selection={selection}
+                selections={selections}
                 onSelect={setSelection}
+                onMultiSelect={setSelections}
+                onMoveMultiple={handleMoveMultiple}
+                onUpdateRoad={handleUpdateRoad}
+                onUpdateNode={handleUpdateNode}
+                onDeleteTarget={handleDeleteTarget}
+                onDeleteMultiple={handleDeleteMultiple}
                 onAddNode={handleAddNode}
                 onConnectRoad={handleConnectRoad}
                 onAddIsland={handleAddIsland}
@@ -1203,6 +1476,7 @@ export default function App() {
                 losMode={losMode}
                 siteDisplayMode={siteDisplayMode}
                 showStreetNames={showStreetNames}
+                showConnectors={showConnectors}
                 onToggleStreetNames={handleToggleStreetNames}
               />
               <Viewport3D
@@ -1286,6 +1560,26 @@ export default function App() {
             <span className="font-mono-num font-semibold text-slate-900">
               {formatClock(snapshot.simTime)}
             </span>
+            {snapshot.simPhase && (
+              <>
+                <span className="text-slate-300">·</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                    snapshot.simPhase === 'warmup'
+                      ? 'bg-amber-100 text-amber-800'
+                      : snapshot.simPhase === 'cooldown'
+                        ? 'bg-sky-100 text-sky-800'
+                        : 'bg-emerald-100 text-emerald-800'
+                  }`}
+                >
+                  {snapshot.simPhase === 'warmup'
+                    ? 'Warm-up'
+                    : snapshot.simPhase === 'cooldown'
+                      ? 'Cool-down'
+                      : `Peak Q${snapshot.simPhaseSlice ?? 1}`}
+                </span>
+              </>
+            )}
             <span className="text-slate-300">·</span>
             <span className="font-mono-num text-slate-700">
               {snapshot.activeVehicles} veh
@@ -1368,9 +1662,29 @@ export default function App() {
             onUpdateRiver={handleUpdateRiver}
             siteDisplayMode={siteDisplayMode}
             onChangeSiteDisplayMode={setSiteDisplayMode}
+            onOpenGlobePicker={() => setGlobePickerOpen(true)}
           />
         )}
       </div>
+
+      <GlobeLocationPicker
+        open={globePickerOpen}
+        config={
+          network.mapBackground ?? {
+            provider: 'google_satellite',
+            opacity: 0.78,
+            originLat: -24.6541,
+            originLng: 25.9087,
+            showIn3D: true,
+            laneScaleFactor: 1.0,
+          }
+        }
+        onClose={() => setGlobePickerOpen(false)}
+        onApply={(next) => {
+          setNetwork((prev) => ({ ...prev, mapBackground: next }));
+          setGlobePickerOpen(false);
+        }}
+      />
     </div>
   );
 }

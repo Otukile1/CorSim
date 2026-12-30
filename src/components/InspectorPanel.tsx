@@ -53,7 +53,9 @@ import {
   IntersectionNode,
   IslandType,
   LaneConfig,
+  LaneConfigKind,
   LaneControlType,
+  LaneTypeKind,
   LandscapingStyle,
   MapLayerType,
   MedianType,
@@ -66,7 +68,9 @@ import {
   RoadStructureType,
   RoadSurfaceTexture,
   SelectionTarget,
+  SideOption,
   SignalCode,
+  SignalPhasingMethod,
   SignalPlan,
   SimulationSnapshot,
   SiteDisplayMode,
@@ -129,6 +133,7 @@ interface InspectorPanelProps {
   onUpdateRiver: (id: string, patch: Partial<RiverPath>) => void;
   siteDisplayMode?: SiteDisplayMode;
   onChangeSiteDisplayMode?: (mode: SiteDisplayMode) => void;
+  onOpenGlobePicker?: () => void;
 }
 
 const MEDIAN_OPTIONS: { value: MedianType; label: string }[] = [
@@ -195,6 +200,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateRiver,
   siteDisplayMode = 'off',
   onChangeSiteDisplayMode,
+  onOpenGlobePicker,
 }) => {
   const selectedRoad = selection?.kind === 'road' ? network.roads.find((r) => r.id === selection.id) : null;
   const selectedNode = selection?.kind === 'node' ? network.nodes.find((n) => n.id === selection.id) : null;
@@ -220,19 +226,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       {/* Tab Bar */}
       <div className="grid grid-cols-6 border-b border-slate-200 bg-slate-50/70">
         {([
-          ['network', 'Net', Network],
+          ['network', 'Network', Network],
           ['demand', 'Demand', GitBranch],
           ['world', 'World', Trees],
           ['signals', 'Signals', TrafficCone],
-          ['vehicles', 'Veh', CarFront],
-          ['analysis', 'SIDRA', BarChart3],
+          ['vehicles', 'Vehicles', CarFront],
+          ['analysis', 'Reports', BarChart3],
         ] as const).map(([key, label, Icon]) => {
           const active = tab === key;
           return (
             <button
               key={key}
               onClick={() => onTabChange(key)}
-              className={`flex items-center justify-center gap-0.5 border-b-2 px-1 py-2.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+              className={`flex items-center justify-center gap-0.5 border-b-2 px-0.5 py-2.5 text-[9.5px] font-medium whitespace-nowrap transition-colors ${
                 active
                   ? 'border-slate-900 bg-white text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -408,9 +414,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
               {/* Background Map Settings */}
               <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
-                  <MapIcon className="h-3.5 w-3.5 text-sky-600" />
-                  Background Map
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
+                    <MapIcon className="h-3.5 w-3.5 text-sky-600" />
+                    Background Map
+                  </div>
+                  {onOpenGlobePicker && (
+                    <button
+                      onClick={onOpenGlobePicker}
+                      className="flex items-center gap-1 rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800 hover:bg-sky-100"
+                    >
+                      <Globe className="h-3 w-3" /> Pick Globe
+                    </button>
+                  )}
                 </div>
                 <select
                   value={network.mapBackground?.provider ?? 'none'}
@@ -475,6 +491,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           onUpdateNetwork((n) => ({
                             ...n,
                             mapBackground: { ...n.mapBackground!, opacity: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-slate-600">Lane Scale vs Map</span>
+                        <span className="font-mono-num">
+                          {(network.mapBackground.laneScaleFactor ?? 1).toFixed(2)}×
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2.0}
+                        step={0.05}
+                        value={network.mapBackground.laneScaleFactor ?? 1}
+                        onChange={(e) =>
+                          onUpdateNetwork((n) => ({
+                            ...n,
+                            mapBackground: { ...n.mapBackground!, laneScaleFactor: Number(e.target.value) },
                           }))
                         }
                         className="w-full"
@@ -681,6 +720,73 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       }
                       className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
                     />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">One-Way</span>
+                    <select
+                      value={selectedRoad.oneWay ?? 'none'}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          oneWay: e.target.value as 'none' | 'forward' | 'backward',
+                        })
+                      }
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                    >
+                      <option value="none">Two-Way</option>
+                      <option value="forward">Forward Only</option>
+                      <option value="backward">Reverse Only</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Road Capacity (vph)</span>
+                    <input
+                      type="number"
+                      min={100}
+                      max={10000}
+                      step={50}
+                      value={selectedRoad.capacityVph ?? 1800 * Math.max(selectedRoad.lanesForward, selectedRoad.lanesBackward)}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          capacityVph: Math.max(100, Number(e.target.value)),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+
+                {/* Curb & Median Placement */}
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Curb Side</span>
+                    <select
+                      value={selectedRoad.curbSide ?? 'both'}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, { curbSide: e.target.value as SideOption })
+                      }
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                    >
+                      <option value="both">Both Sides</option>
+                      <option value="left">Left Only</option>
+                      <option value="right">Right Only</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Median Position</span>
+                    <select
+                      value={selectedRoad.medianSide ?? 'center'}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          medianSide: e.target.value as 'center' | 'left' | 'right',
+                        })
+                      }
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                    >
+                      <option value="center">Center</option>
+                      <option value="left">Left Offset</option>
+                      <option value="right">Right Offset</option>
+                    </select>
                   </label>
                 </div>
 
@@ -998,6 +1104,77 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                   />
                                 </label>
                               </div>
+                              <div className="grid grid-cols-3 gap-1">
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Lane ID</span>
+                                  <input
+                                    type="text"
+                                    value={cfg.laneId ?? `${dir === 'forward' ? 'F' : 'B'}${idx + 1}`}
+                                    onChange={(e) => updateLaneCfg(dir, idx, { laneId: e.target.value })}
+                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Config</span>
+                                  <select
+                                    value={cfg.laneKind ?? 'full'}
+                                    onChange={(e) => updateLaneCfg(dir, idx, { laneKind: e.target.value as LaneConfigKind })}
+                                    className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px]"
+                                  >
+                                    <option value="full">Full Len</option>
+                                    <option value="short">Short</option>
+                                    <option value="short_parking">Short+Pkg</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Type</span>
+                                  <select
+                                    value={cfg.laneType ?? 'normal'}
+                                    onChange={(e) => updateLaneCfg(dir, idx, { laneType: e.target.value as LaneTypeKind })}
+                                    className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px]"
+                                  >
+                                    <option value="normal">Normal</option>
+                                    <option value="slip_low">Slip (Low)</option>
+                                    <option value="slip_high">Slip (High)</option>
+                                  </select>
+                                </label>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1">
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Lane Len (m)</span>
+                                  <input
+                                    type="number"
+                                    min={5}
+                                    max={500}
+                                    step={5}
+                                    value={cfg.laneLengthM ?? 60}
+                                    onChange={(e) => updateLaneCfg(dir, idx, { laneLengthM: Number(e.target.value) })}
+                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="text-[9px] text-slate-500">Base Sat (pcu/h)</span>
+                                  <input
+                                    type="number"
+                                    min={800}
+                                    max={2400}
+                                    step={50}
+                                    value={cfg.baseSatFlow ?? 1900}
+                                    onChange={(e) => updateLaneCfg(dir, idx, { baseSatFlow: Number(e.target.value) })}
+                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                                  />
+                                </label>
+                              </div>
+                              <label className="flex items-center gap-1.5 text-[9.5px] text-slate-600 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(cfg.excludeFromSignalAnalysis)}
+                                  onChange={(e) =>
+                                    updateLaneCfg(dir, idx, { excludeFromSignalAnalysis: e.target.checked })
+                                  }
+                                />
+                                Exclude slip/bypass from signal analysis
+                              </label>
                             </div>
                           );
                         })}
@@ -1383,6 +1560,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         Sidewalk {selectedRoad.sidewalksEnabled ? 'ON' : 'OFF'}
                       </button>
                       <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Side</span>
+                        <select
+                          value={selectedRoad.sidewalkSide ?? (selectedRoad.sidewalksEnabled ? 'both' : 'none')}
+                          onChange={(e) => {
+                            const s = e.target.value as SideOption;
+                            onUpdateRoad(selectedRoad.id, { sidewalkSide: s, sidewalksEnabled: s !== 'none' });
+                          }}
+                          className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                        >
+                          <option value="none">None</option>
+                          <option value="left">Left</option>
+                          <option value="right">Right</option>
+                          <option value="both">Both</option>
+                        </select>
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
                         <span>Width (m)</span>
                         <input
                           type="number"
@@ -1394,6 +1587,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             onUpdateRoad(selectedRoad.id, {
                               sidewalksEnabled: true,
                               sidewalkWidth: Math.max(1.0, Math.min(5.0, Number(e.target.value))),
+                            })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Len (m)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={5}
+                          placeholder="Full"
+                          value={selectedRoad.sidewalkLengthM ?? ''}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, {
+                              sidewalkLengthM: e.target.value === '' ? undefined : Math.max(5, Number(e.target.value)),
                             })
                           }
                           className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
@@ -1418,6 +1628,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         Bike Lane {selectedRoad.bikeLaneEnabled ? 'ON' : 'OFF'}
                       </button>
                       <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Side</span>
+                        <select
+                          value={selectedRoad.bikeLaneSide ?? (selectedRoad.bikeLaneEnabled ? 'both' : 'none')}
+                          onChange={(e) => {
+                            const s = e.target.value as SideOption;
+                            onUpdateRoad(selectedRoad.id, {
+                              bikeLaneSide: s,
+                              bikeLaneEnabled: s !== 'none',
+                              bikeLaneBothSides: s === 'both',
+                            });
+                          }}
+                          className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                        >
+                          <option value="none">None</option>
+                          <option value="left">Left</option>
+                          <option value="right">Right</option>
+                          <option value="both">Both</option>
+                        </select>
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
                         <span>Width (m)</span>
                         <input
                           type="number"
@@ -1429,6 +1659,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             onUpdateRoad(selectedRoad.id, {
                               bikeLaneEnabled: true,
                               bikeLaneWidth: Math.max(1.0, Math.min(3.5, Number(e.target.value))),
+                            })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Len (m)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={5}
+                          placeholder="Full"
+                          value={selectedRoad.bikeLaneLengthM ?? ''}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, {
+                              bikeLaneLengthM: e.target.value === '' ? undefined : Math.max(5, Number(e.target.value)),
                             })
                           }
                           className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
@@ -1668,6 +1915,35 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </button>
                 </div>
 
+                {/* Site Identification */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Site ID</span>
+                    <input
+                      value={selectedNode.siteId ?? selectedNode.id}
+                      onChange={(e) => onUpdateNode(selectedNode.id, { siteId: e.target.value })}
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-[11px]"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Site Title</span>
+                    <input
+                      value={selectedNode.siteTitle ?? selectedNode.name}
+                      onChange={(e) => onUpdateNode(selectedNode.id, { siteTitle: e.target.value })}
+                      className="w-full rounded border border-slate-200 px-2 py-1 text-[11px]"
+                    />
+                  </label>
+                </div>
+
+                <label className="flex items-center justify-between rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] cursor-pointer">
+                  <span className="font-medium text-slate-700">Show Intersection Connectors</span>
+                  <input
+                    type="checkbox"
+                    checked={selectedNode.showConnectors !== false}
+                    onChange={(e) => onUpdateNode(selectedNode.id, { showConnectors: e.target.checked })}
+                  />
+                </label>
+
                 <label className="block space-y-1">
                   <span className="text-[11px] text-slate-500">Traffic Control Type</span>
                   <select
@@ -1811,6 +2087,190 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </div>
                   </div>
                 )}
+
+                {/* Signal Analysis & Pedestrian Crossing / Gap Acceptance / Speeds */}
+                {selectedNode.controlType !== 'external' && (() => {
+                  const ped = selectedNode.pedestrianCrossing ?? {
+                    id: `ped_${selectedNode.id}`,
+                    mode: 'full' as const,
+                    crossingDistanceM: 14,
+                    conflictZoneLengthM: 8,
+                    opposingPedFactor: 1.0,
+                    practicalDOS: 0.85,
+                    satFlowPph: 12000,
+                    walkingSpeedMs: 1.3,
+                    approachDistM: 20,
+                    downstreamDistM: 20,
+                    queueSpaceM: 1.0,
+                    walkGreenSec: 7,
+                    clearanceSec: 12,
+                  };
+                  const gap = selectedNode.gapAcceptance ?? {
+                    criticalGapLeftSec: 4.1,
+                    criticalGapThroughSec: 6.5,
+                    criticalGapRightSec: 6.2,
+                    followUpHeadwaySec: 2.2,
+                  };
+                  const spd = selectedNode.movementSpeed ?? {
+                    approachSpeedKmh: 60,
+                    exitSpeedKmh: 60,
+                  };
+                  return (
+                    <div className="space-y-2.5 border-t border-slate-200 pt-2.5">
+                      <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                        <div className="text-[10.5px] font-semibold text-slate-800">Signal Phasing &amp; Timing</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="space-y-0.5">
+                            <span className="text-[9.5px] text-slate-500">Phasing Method</span>
+                            <select
+                              value={selectedNode.phasingMethod ?? 'four_phase_split'}
+                              onChange={(e) => onUpdateNode(selectedNode.id, { phasingMethod: e.target.value as SignalPhasingMethod })}
+                              className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                            >
+                              <option value="two_phase">Two-Phase</option>
+                              <option value="three_phase">Three-Phase</option>
+                              <option value="four_phase_split">Four-Phase Split</option>
+                              <option value="leading_lagging">Lead/Lag Left</option>
+                              <option value="exclusive_ped">Exclusive Ped</option>
+                            </select>
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9.5px] text-slate-500">Unit Time (min)</span>
+                            <input
+                              type="number"
+                              min={15}
+                              max={120}
+                              step={5}
+                              value={selectedNode.unitTimeMin ?? 60}
+                              onChange={(e) => onUpdateNode(selectedNode.id, { unitTimeMin: Number(e.target.value) })}
+                              className="font-mono-num w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9.5px] text-slate-500">Peak Period (min)</span>
+                            <input
+                              type="number"
+                              min={5}
+                              max={60}
+                              step={5}
+                              value={selectedNode.peakFlowPeriodMin ?? 30}
+                              onChange={(e) => onUpdateNode(selectedNode.id, { peakFlowPeriodMin: Number(e.target.value) })}
+                              className="font-mono-num w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9.5px] text-slate-500">Analysis Method</span>
+                            <select
+                              value={selectedNode.signalAnalysisMethod ?? 'hcm'}
+                              onChange={(e) =>
+                                onUpdateNode(selectedNode.id, {
+                                  signalAnalysisMethod: e.target.value as 'akcelik' | 'hcm' | 'webster',
+                                })
+                              }
+                              className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                            >
+                              <option value="hcm">HCM</option>
+                              <option value="webster">Webster</option>
+                              <option value="akcelik">Akcelik</option>
+                            </select>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10.5px] font-semibold text-slate-800">Pedestrian Crossing</span>
+                          <select
+                            value={ped.mode}
+                            onChange={(e) =>
+                              onUpdateNode(selectedNode.id, {
+                                pedestrianCrossing: { ...ped, mode: e.target.value as 'none' | 'full' | 'staged' },
+                              })
+                            }
+                            className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                          >
+                            <option value="none">None</option>
+                            <option value="full">Full</option>
+                            <option value="staged">Staged (2)</option>
+                          </select>
+                        </div>
+                        {ped.mode !== 'none' && (
+                          <div className="grid grid-cols-3 gap-1">
+                            {([
+                              ['Dist (m)', 'crossingDistanceM', 1],
+                              ['Conflict (m)', 'conflictZoneLengthM', 0.5],
+                              ['Opp Factor', 'opposingPedFactor', 0.1],
+                              ['Pract DOS', 'practicalDOS', 0.05],
+                              ['Sat Flow', 'satFlowPph', 500],
+                              ['Walk m/s', 'walkingSpeedMs', 0.1],
+                              ['Appr (m)', 'approachDistM', 1],
+                              ['Down (m)', 'downstreamDistM', 1],
+                              ['Q Space', 'queueSpaceM', 0.1],
+                            ] as const).map(([lbl, key, step]) => (
+                              <label key={key} className="space-y-0.5">
+                                <span className="text-[8.5px] text-slate-500">{lbl}</span>
+                                <input
+                                  type="number"
+                                  step={step}
+                                  value={ped[key]}
+                                  onChange={(e) =>
+                                    onUpdateNode(selectedNode.id, {
+                                      pedestrianCrossing: { ...ped, [key]: Number(e.target.value) },
+                                    })
+                                  }
+                                  className="font-mono-num w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px]"
+                                />
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[9.5px] text-slate-500">Crit Gap L (s)</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            value={gap.criticalGapLeftSec}
+                            onChange={(e) => onUpdateNode(selectedNode.id, { gapAcceptance: { ...gap, criticalGapLeftSec: Number(e.target.value) } })}
+                            className="font-mono-num w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[9.5px] text-slate-500">Follow-up (s)</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            value={gap.followUpHeadwaySec}
+                            onChange={(e) => onUpdateNode(selectedNode.id, { gapAcceptance: { ...gap, followUpHeadwaySec: Number(e.target.value) } })}
+                            className="font-mono-num w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[9.5px] text-slate-500">Appr Speed (km/h)</span>
+                          <input
+                            type="number"
+                            step={5}
+                            value={spd.approachSpeedKmh}
+                            onChange={(e) => onUpdateNode(selectedNode.id, { movementSpeed: { ...spd, approachSpeedKmh: Number(e.target.value) } })}
+                            className="font-mono-num w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[9.5px] text-slate-500">Exit Speed (km/h)</span>
+                          <input
+                            type="number"
+                            step={5}
+                            value={spd.exitSpeedKmh}
+                            onChange={(e) => onUpdateNode(selectedNode.id, { movementSpeed: { ...spd, exitSpeedKmh: Number(e.target.value) } })}
+                            className="font-mono-num w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })()}
               </section>
             )}
 

@@ -187,6 +187,7 @@ export function computeModeSplitSummary(
     van: Math.max(1, Math.round((byMode.car.vehTrips * 0.08) / vDenom * 100)),
     truck_su: truckSu,
     truck_semi: truckSemi,
+    tractor: 0,
     bicycle: Math.round((byMode.bicycle.vehTrips / vDenom) * 100),
     emergency: 1,
   };

@@ -530,7 +530,9 @@ export class TrafficScene3D {
         r.laneConfigsForward || [], r.laneConfigsBackward || [],
         r.structureType || 'grade', r.elevation || 0, r.bridgeParapet,
         r.guardrailsLeft, r.guardrailsRight, r.streetLighting || 'none', r.lightingSpacing, r.stormDrains,
-        r.sidewalksEnabled, r.sidewalkWidth, r.bikeLaneEnabled, r.bikeLaneWidth, r.bikeLaneBothSides,
+        r.sidewalksEnabled, r.sidewalkSide, r.sidewalkWidth, r.sidewalkLengthM,
+        r.bikeLaneEnabled, r.bikeLaneSide, r.bikeLaneWidth, r.bikeLaneLengthM, r.bikeLaneBothSides,
+        r.curbSide, r.medianSide, r.oneWay,
       ]),
       islands: n.islands,
       assets: n.assets || [],
@@ -766,26 +768,43 @@ export class TrafficScene3D {
     const edgeMat = standard === 'SADC' ? yellowMat : stripeMat;
 
     // Extruded sidewalk apron, optional dedicated green bike lanes & asphalt carriageway
-    const hasSidewalk = road.sidewalksEnabled !== false;
-    const swW = hasSidewalk ? Math.max(0.8, road.sidewalkWidth ?? 1.8) : 0.35;
-    const hasBike = Boolean(road.bikeLaneEnabled);
-    const bikeW = hasBike ? Math.max(1.0, road.bikeLaneWidth ?? 1.5) : 0;
-    const bothBike = road.bikeLaneBothSides !== false;
-    const outerL = -(halfWidthTotal + (bothBike ? bikeW : 0) + swW);
-    const outerR = halfWidthTotal + bikeW + swW;
+    const swSide = road.sidewalkSide ?? (road.sidewalksEnabled ? 'both' : 'none');
+    const hasSwL = swSide === 'left' || swSide === 'both';
+    const hasSwR = swSide === 'right' || swSide === 'both';
+    const swW = Math.max(0.8, road.sidewalkWidth ?? 1.8);
+    const bkSide = road.bikeLaneSide ?? (road.bikeLaneEnabled ? (road.bikeLaneBothSides !== false ? 'both' : 'right') : 'none');
+    const hasBkL = bkSide === 'left' || bkSide === 'both';
+    const hasBkR = bkSide === 'right' || bkSide === 'both';
+    const bikeW = Math.max(1.0, road.bikeLaneWidth ?? 1.5);
+    const usableSpan = Math.max(1, length - trimFrom - trimTo);
+    const swLen = road.sidewalkLengthM ? Math.min(usableSpan, Math.max(2, road.sidewalkLengthM)) : usableSpan;
+    const bkLen = road.bikeLaneLengthM ? Math.min(usableSpan, Math.max(2, road.bikeLaneLengthM)) : usableSpan;
 
-    const apron = this.makeRoadRibbon3D(geom, 0, length, outerL, outerR, road.sidewalksEnabled ? 0.28 : 0.24, -0.04, sidewalkMat, step);
-    if (apron) this.staticGroup.add(apron);
+    if (hasSwL) {
+      const a = -(halfWidthTotal + 0.16 + (hasBkL ? bikeW : 0) + swW);
+      const b = -(halfWidthTotal + 0.16 + (hasBkL ? bikeW : 0));
+      const swL = this.makeRoadRibbon3D(geom, startD, Math.min(endD, startD + swLen), a, b, 0.28, -0.04, sidewalkMat, step);
+      if (swL) this.staticGroup.add(swL);
+    }
+    if (hasSwR) {
+      const a = halfWidthTotal + 0.16 + (hasBkR ? bikeW : 0);
+      const b = a + swW;
+      const swR = this.makeRoadRibbon3D(geom, startD, Math.min(endD, startD + swLen), a, b, 0.28, -0.04, sidewalkMat, step);
+      if (swR) this.staticGroup.add(swR);
+    }
 
-    if (hasBike) {
+    if (hasBkL || hasBkR) {
       const bikeMat = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.85, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -1 });
-      const sides = bothBike ? [1, -1] : [1];
+      const sides: (1 | -1)[] = [];
+      if (hasBkL) sides.push(-1);
+      if (hasBkR) sides.push(1);
+      const endB = Math.min(endD, startD + bkLen);
       for (const s of sides) {
         const a = halfWidthTotal + 0.06;
-        const b = halfWidthTotal + bikeW;
-        const bl = this.makeRoadRibbon3D(geom, 0, length, Math.min(s * a, s * b), Math.max(s * a, s * b), 0.145, 0.012, bikeMat, step);
+        const b = halfWidthTotal + 0.06 + bikeW;
+        const bl = this.makeRoadRibbon3D(geom, startD, endB, Math.min(s * a, s * b), Math.max(s * a, s * b), 0.145, 0.012, bikeMat, step);
         if (bl) this.staticGroup.add(bl);
-        const edgeB = this.makeRoadRibbon3D(geom, startD, endD, s * b - 0.06, s * b + 0.06, 0.02, 0.16, stripeMat, step);
+        const edgeB = this.makeRoadRibbon3D(geom, startD, endB, s * b - 0.06, s * b + 0.06, 0.02, 0.16, stripeMat, step);
         if (edgeB) this.staticGroup.add(edgeB);
       }
     }
@@ -1971,6 +1990,40 @@ export class TrafficScene3D {
       return;
     }
 
+    if (prop.type === 'billboard') {
+      const w = (prop.width ?? 8) * prop.scale;
+      const h = (prop.height ?? 3.8) * prop.scale;
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.4 });
+      const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 5.2, 8), poleMat);
+      postL.position.set(-w * 0.3, 2.6, 0);
+      const postR = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 5.2, 8), poleMat);
+      postR.position.set(w * 0.3, 2.6, 0);
+      const c = document.createElement('canvas');
+      c.width = 512; c.height = 256;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = prop.color || '#0f172a';
+      ctx.fillRect(0, 0, 512, 256);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(8, 8, 496, 240);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 54px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(prop.text || 'CORSIM CITY', 256, 128);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const board = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, 0.32),
+        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.4, emissive: this.currentMood === 'night' ? 0x38bdf8 : 0x000000, emissiveIntensity: this.currentMood === 'night' ? 0.35 : 0 }),
+      );
+      board.position.y = 5.2 + h * 0.5;
+      board.castShadow = true;
+      g.add(postL, postR, board);
+      this.staticGroup.add(g);
+      return;
+    }
+
     if (prop.type.startsWith('building')) {
       const w = (prop.width ?? 12) * prop.scale;
       const d = (prop.depth ?? 10) * prop.scale;
@@ -2145,6 +2198,24 @@ export class TrafficScene3D {
       const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), signMat);
       plate.position.set(-len * 0.42, 2.65, wid * 0.55);
       g.add(plate);
+      // Waiting passengers in 3D at bus stop
+      const waiting = Math.max(0, Math.min(8, asset.waitingCount ?? 3));
+      const shirtHex = [0xe11d48, 0x2563eb, 0x16a34a, 0xd97706, 0x7c3aed, 0x0ea5e9];
+      for (let i = 0; i < waiting; i++) {
+        const pxW = -2.0 + (i % 4) * 1.15;
+        const pzW = wid * 0.5 + 0.8 + Math.floor(i / 4) * 0.8;
+        const body = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.18, 0.22, 1.05, 8),
+          new THREE.MeshStandardMaterial({ color: shirtHex[i % shirtHex.length], roughness: 0.7 }),
+        );
+        body.position.set(pxW, 0.72, pzW);
+        const head = new THREE.Mesh(
+          new THREE.SphereGeometry(0.18, 8, 8),
+          new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.65 }),
+        );
+        head.position.set(pxW, 1.45, pzW);
+        g.add(body, head);
+      }
     } else if (asset.type === 'parking_bay') {
       const len = asset.length ?? 14;
       const wid = asset.width ?? 2.6;
@@ -2168,11 +2239,28 @@ export class TrafficScene3D {
       b.position.y = 0.48;
       b.castShadow = true;
       g.add(b);
+    } else if (asset.type === 'wheelchair_ramp') {
+      const ramp = new THREE.Mesh(
+        new THREE.BoxGeometry(2.2, 0.14, 1.5),
+        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.8 }),
+      );
+      ramp.rotation.x = 0.08;
+      ramp.position.y = 0.1;
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(2.1, 0.16, 0.28),
+        new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 }),
+      );
+      strip.position.set(0, 0.12, 0.55);
+      g.add(ramp, strip);
     } else if (
       asset.type === 'sign_stop' ||
       asset.type === 'sign_yield' ||
       asset.type === 'sign_speed' ||
-      asset.type === 'sign_warning'
+      asset.type === 'sign_warning' ||
+      asset.type === 'sign_hospital' ||
+      asset.type === 'sign_school' ||
+      asset.type === 'sign_ped_crossing' ||
+      asset.type === 'sign_bus_stop'
     ) {
       const p = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.5, 6), poleMat);
       p.position.y = 1.25;
@@ -2181,7 +2269,11 @@ export class TrafficScene3D {
         asset.type === 'sign_stop' ? 'stop'
           : asset.type === 'sign_yield' ? 'yield'
             : asset.type === 'sign_speed' ? 'speed'
-              : 'warning';
+              : asset.type === 'sign_hospital' ? 'hospital'
+                : asset.type === 'sign_school' ? 'school'
+                  : asset.type === 'sign_ped_crossing' ? 'ped_crossing'
+                    : asset.type === 'sign_bus_stop' ? 'bus_stop'
+                      : 'warning';
       const signMat = new THREE.MeshBasicMaterial({
         map: getSignTexture3D(kind, standard, asset.speedLimit ?? 60),
         transparent: true,

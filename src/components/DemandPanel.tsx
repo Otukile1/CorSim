@@ -8,7 +8,15 @@ import {
   discoverRoutesForOD,
   ensureSyncedFourStep,
 } from '../engine/fourStep';
-import { FourStepConfig, FourStepModeSplit, RoadSegment, TrafficNetwork } from '../types/traffic';
+import { DEFAULT_SIM_PHASES, VEHICLE_CLASSES } from '../data/presets';
+import {
+  FourStepConfig,
+  FourStepModeSplit,
+  RoadSegment,
+  SimulationPhaseConfig,
+  TrafficNetwork,
+  VehicleClassId,
+} from '../types/traffic';
 
 interface DemandPanelProps {
   network: TrafficNetwork;
@@ -16,7 +24,18 @@ interface DemandPanelProps {
   onUpdateRoad: (roadId: string, patch: Partial<RoadSegment>) => void;
 }
 
-type DemandSection = 'direct' | 'gen' | 'dist' | 'mode' | 'assign';
+type DemandSection = 'direct' | 'phases' | 'gen' | 'dist' | 'mode' | 'assign';
+
+const VOLUME_CLASSES: { id: VehicleClassId; label: string }[] = [
+  { id: 'car', label: 'Cars' },
+  { id: 'truck_semi', label: 'Heavy' },
+  { id: 'bus', label: 'Buses' },
+  { id: 'motorcycle', label: 'Moto' },
+  { id: 'taxi', label: 'Combis' },
+  { id: 'tractor', label: 'Tractors' },
+  { id: 'van', label: 'Vans' },
+  { id: 'bicycle', label: 'Bikes' },
+];
 
 export const DemandPanel: React.FC<DemandPanelProps> = ({
   network,
@@ -107,13 +126,14 @@ export const DemandPanel: React.FC<DemandPanelProps> = ({
       </div>
 
       {/* Sub-navigation pills */}
-      <div className="grid grid-cols-5 gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-medium">
+      <div className="grid grid-cols-6 gap-0.5 rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[9.5px] font-medium">
         {([
           ['direct', 'Volumes'],
-          ['gen', '1. Gen'],
-          ['dist', '2. OD'],
-          ['mode', '3. Mode'],
-          ['assign', '4. Route'],
+          ['phases', 'Phases'],
+          ['gen', '1.Gen'],
+          ['dist', '2.OD'],
+          ['mode', '3.Mode'],
+          ['assign', '4.Route'],
         ] as const).map(([k, lbl]) => (
           <button
             key={k}
@@ -214,34 +234,231 @@ export const DemandPanel: React.FC<DemandPanelProps> = ({
                     </label>
                   </div>
                   <div className="grid grid-cols-3 gap-1 pt-0.5">
-                    {(['left', 'through', 'right'] as const).map((k) => (
-                      <label key={k} className="space-y-0.5">
-                        <span className="text-[9px] text-slate-400 uppercase">Fwd {k[0]}%</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step={5}
-                          value={r.turnSplitForward[k]}
-                          onChange={(e) =>
-                            onUpdateRoad(r.id, {
-                              turnSplitForward: {
-                                ...r.turnSplitForward,
-                                [k]: Math.max(0, Math.min(100, Number(e.target.value))),
-                              },
-                            })
-                          }
-                          className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
-                        />
-                      </label>
-                    ))}
+                    {(['left', 'through', 'right'] as const).map((k) => {
+                      const tv = r.turnVolumesForward ?? {
+                        left: Math.round((r.volumeForward * r.turnSplitForward.left) / 100),
+                        through: Math.round((r.volumeForward * r.turnSplitForward.through) / 100),
+                        right: Math.round((r.volumeForward * r.turnSplitForward.right) / 100),
+                      };
+                      return (
+                        <label key={k} className="space-y-0.5">
+                          <span className="text-[9px] text-slate-400 uppercase">{k} (vph)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={3000}
+                            step={10}
+                            value={tv[k]}
+                            onChange={(e) => {
+                              const nextTv = { ...tv, [k]: Math.max(0, Number(e.target.value)) };
+                              const total = nextTv.left + nextTv.through + nextTv.right;
+                              onUpdateRoad(r.id, {
+                                turnVolumesForward: nextTv,
+                                volumeForward: total,
+                                turnSplitForward:
+                                  total > 0
+                                    ? {
+                                        left: Math.round((nextTv.left / total) * 100),
+                                        through: Math.round((nextTv.through / total) * 100),
+                                        right: Math.round((nextTv.right / total) * 100),
+                                      }
+                                    : r.turnSplitForward,
+                              });
+                            }}
+                            className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="border-t border-slate-100 pt-1.5">
+                    <div className="mb-1 text-[9px] font-semibold uppercase tracking-wide text-slate-400">
+                      Vehicle Class Volumes (veh/h)
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {VOLUME_CLASSES.map((vc) => {
+                        const val = r.classVolumesForward?.[vc.id] ?? 0;
+                        return (
+                          <label key={vc.id} className="space-y-0.5">
+                            <span className="text-[8.5px] text-slate-500 truncate block" title={VEHICLE_CLASSES[vc.id].name}>
+                              {vc.label}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={2500}
+                              step={5}
+                              value={val}
+                              onChange={(e) => {
+                                const nextMap = {
+                                  ...(r.classVolumesForward || {}),
+                                  [vc.id]: Math.max(0, Number(e.target.value)),
+                                };
+                                const sum = Object.values(nextMap).reduce((a, b) => a + (b || 0), 0);
+                                onUpdateRoad(r.id, {
+                                  classVolumesForward: nextMap,
+                                  volumeForward: sum > 0 ? sum : r.volumeForward,
+                                });
+                              }}
+                              className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[9.5px]"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               );
             })}
+            {network.roads.length === 0 && (
+              <div className="rounded-md border border-dashed border-slate-300 bg-slate-50 p-3 text-center text-[10px] text-slate-500">
+                Build roads first using the Road pallet on the left, then enter traffic volumes here.
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* Simulation Analysis Phases: Warm-up, Analysis Peak (4x15 min), Cool-down */}
+      {section === 'phases' && (() => {
+        const sp: SimulationPhaseConfig = { ...DEFAULT_SIM_PHASES, ...(network.simPhases || {}) };
+        const setSp = (patch: Partial<SimulationPhaseConfig>) =>
+          onUpdateNetwork((n) => ({
+            ...n,
+            simPhases: { ...DEFAULT_SIM_PHASES, ...(n.simPhases || {}), ...patch },
+          }));
+        return (
+          <div className="space-y-2.5">
+            <label className="flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 cursor-pointer">
+              <span className="text-[11px] font-semibold text-slate-800">Enable Warm-up / Peak / Cool-down</span>
+              <input
+                type="checkbox"
+                checked={sp.enabled}
+                onChange={(e) => setSp({ enabled: e.target.checked })}
+              />
+            </label>
+
+            <div className="space-y-1.5 rounded-md border border-amber-200 bg-amber-50/50 p-2.5">
+              <div className="text-[11px] font-semibold text-amber-900">1. Warm-up Phase (Pre-Peak Seeding)</div>
+              <p className="text-[9.5px] text-amber-800/80">
+                Baseline shoulder flow so links, cycles, and queues reach steady state before t = 0s.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-0.5">
+                  <span className="text-[9.5px] text-slate-600">Duration (min)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={45}
+                    step={5}
+                    value={Math.round(sp.warmupSec / 60)}
+                    onChange={(e) => setSp({ warmupSec: Math.max(0, Number(e.target.value)) * 60 })}
+                    className="font-mono-num w-full rounded border border-amber-200 bg-white px-1.5 py-1 text-[11px]"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[9.5px] text-slate-600">Flow Factor (%)</span>
+                  <input
+                    type="number"
+                    min={20}
+                    max={100}
+                    step={5}
+                    value={Math.round(sp.warmupFactor * 100)}
+                    onChange={(e) => setSp({ warmupFactor: Math.max(0.1, Math.min(1.5, Number(e.target.value) / 100)) })}
+                    className="font-mono-num w-full rounded border border-amber-200 bg-white px-1.5 py-1 text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-md border border-emerald-200 bg-emerald-50/50 p-2.5">
+              <div className="text-[11px] font-semibold text-emerald-900">2. Analysis Phase (Peak Window)</div>
+              <p className="text-[9.5px] text-emerald-800/80">
+                Target window split into four 15-min slices adjusted by PHF ({network.peakHourFactor.toFixed(2)}).
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-0.5">
+                  <span className="text-[9.5px] text-slate-600">Duration (min)</span>
+                  <input
+                    type="number"
+                    min={15}
+                    max={120}
+                    step={15}
+                    value={Math.round(sp.analysisSec / 60)}
+                    onChange={(e) => setSp({ analysisSec: Math.max(60, Number(e.target.value) * 60) })}
+                    className="font-mono-num w-full rounded border border-emerald-200 bg-white px-1.5 py-1 text-[11px]"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[9.5px] text-slate-600">PHF</span>
+                  <input
+                    type="number"
+                    min={0.65}
+                    max={1.0}
+                    step={0.01}
+                    value={network.peakHourFactor}
+                    onChange={(e) => onUpdateNetwork((n) => ({ ...n, peakHourFactor: Math.max(0.65, Math.min(1, Number(e.target.value))) }))}
+                    className="font-mono-num w-full rounded border border-emerald-200 bg-white px-1.5 py-1 text-[11px]"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-4 gap-1 pt-0.5">
+                {sp.sliceFactors.map((val, idx) => (
+                  <label key={idx} className="space-y-0.5">
+                    <span className="text-[9px] text-slate-600">Q{idx + 1} (×)</span>
+                    <input
+                      type="number"
+                      min={0.3}
+                      max={1.6}
+                      step={0.05}
+                      value={val}
+                      onChange={(e) => {
+                        const next = [...sp.sliceFactors] as [number, number, number, number];
+                        next[idx] = Math.max(0.1, Number(e.target.value));
+                        setSp({ sliceFactors: next });
+                      }}
+                      className="font-mono-num w-full rounded border border-emerald-200 bg-white px-1 py-0.5 text-center text-[10px]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-md border border-sky-200 bg-sky-50/50 p-2.5">
+              <div className="text-[11px] font-semibold text-sky-900">3. Cool-down Phase (Post-Peak Clearance)</div>
+              <p className="text-[9.5px] text-sky-800/80">
+                Reduced demand after peak so vehicles complete routes for accurate travel times.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-0.5">
+                  <span className="text-[9.5px] text-slate-600">Duration (min)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={45}
+                    step={5}
+                    value={Math.round(sp.cooldownSec / 60)}
+                    onChange={(e) => setSp({ cooldownSec: Math.max(0, Number(e.target.value)) * 60 })}
+                    className="font-mono-num w-full rounded border border-sky-200 bg-white px-1.5 py-1 text-[11px]"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[9.5px] text-slate-600">Flow Factor (%)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(sp.cooldownFactor * 100)}
+                    onChange={(e) => setSp({ cooldownFactor: Math.max(0, Math.min(1, Number(e.target.value) / 100)) })}
+                    className="font-mono-num w-full rounded border border-sky-200 bg-white px-1.5 py-1 text-[11px]"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Step 1: Trip Generation */}
       {section === 'gen' && (

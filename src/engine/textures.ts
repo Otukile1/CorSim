@@ -176,7 +176,7 @@ export function getRoadBaseColorHex(texture: RoadSurfaceTexture, nightTint = fal
  */
 const signTexCache = new Map<string, THREE.CanvasTexture>();
 export function getSignTexture3D(
-  kind: 'stop' | 'yield' | 'speed' | 'warning' | 'bus_stop',
+  kind: 'stop' | 'yield' | 'speed' | 'warning' | 'bus_stop' | 'hospital' | 'school' | 'ped_crossing',
   standard: RoadStandard = 'SADC',
   speedVal = 60,
 ): THREE.CanvasTexture {
@@ -291,6 +291,54 @@ export function getSignTexture3D(
       ctx.strokeRect(-40, -40, 80, 80);
       ctx.restore();
     }
+  } else if (kind === 'hospital') {
+    // SADC IN-series / Blue hospital sign with white H
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fillRect(14, 14, size - 28, size - 28);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(18, 18, size - 36, size - 36);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 68px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('H', size / 2, size / 2 + 2);
+  } else if (kind === 'school') {
+    // SADC W308 School / Children warning triangle
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 12);
+    ctx.lineTo(size - 10, size - 16);
+    ctx.lineTo(10, size - 16);
+    ctx.closePath();
+    ctx.fillStyle = '#facc15';
+    ctx.fill();
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = '#dc2626';
+    ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('SCHOOL', size / 2, 88);
+  } else if (kind === 'ped_crossing') {
+    // SADC W306 Pedestrian crossing triangle
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 12);
+    ctx.lineTo(size - 10, size - 16);
+    ctx.lineTo(10, size - 16);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = '#dc2626';
+    ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    for (let i = 0; i < 4; i++) {
+      ctx.fillRect(36 + i * 16, 86, 10, 12);
+    }
+    ctx.beginPath();
+    ctx.arc(size / 2, 54, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(size / 2 - 4, 62, 8, 20);
   } else {
     // SADC R114 / R304 bus stop sign (blue disc with yellow/white bus glyph)
     ctx.fillStyle = '#1d4ed8';

@@ -746,7 +746,7 @@ export function exportSIDRAReportCSV(report: FullSIDRAReport, networkName: strin
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `corsim-sidra-site-reports.csv`;
+  a.download = `corsim-site-output-reports.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -758,7 +758,11 @@ function escHtml(s: unknown): string {
     .replace(/>/g, '&gt;');
 }
 
-export function exportSIDRAReportHTML(report: FullSIDRAReport, networkName: string): void {
+export function exportSIDRAReportHTML(
+  report: FullSIDRAReport,
+  networkName: string,
+  mode: 'pdf' | 'html' = 'pdf',
+): void {
   const tableHtml = (title: string, headers: string[], rows: unknown[][]) => `
     <h2>${escHtml(title)}</h2>
     <table>
@@ -766,6 +770,43 @@ export function exportSIDRAReportHTML(report: FullSIDRAReport, networkName: stri
       <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${escHtml(c)}</td>`).join('')}</tr>`).join('')}</tbody>
     </table>
   `;
+
+  const losHex = (los: string) =>
+    los === 'A' ? '#16a34a' : los === 'B' ? '#65a30d' : los === 'C' ? '#ca8a04' : los === 'D' ? '#ea580c' : los === 'E' ? '#dc2626' : '#9f1239';
+
+  const displayBlocks = report.movements.length > 0
+    ? (() => {
+        const byNode = new Map<string, typeof report.movements>();
+        for (const m of report.movements) {
+          const arr = byNode.get(m.nodeId) ?? [];
+          arr.push(m);
+          byNode.set(m.nodeId, arr);
+        }
+        return Array.from(byNode.entries()).map(([nid, rows]) => {
+          const nodeName = rows[0].nodeName;
+          const totalD = rows.reduce((s, r) => s + r.demandVph, 0);
+          const avgD = totalD > 0 ? rows.reduce((s, r) => s + r.controlDelay * r.demandVph, 0) / totalD : 0;
+          const nodeLos = avgD <= 10 ? 'A' : avgD <= 20 ? 'B' : avgD <= 35 ? 'C' : avgD <= 55 ? 'D' : avgD <= 80 ? 'E' : 'F';
+          const bars = rows.slice(0, 12).map((r) => {
+            const pct = Math.max(8, Math.min(100, Math.round((r.vcRatio / 1.2) * 100)));
+            return `<div style="display:flex;align-items:center;gap:6px;margin:2px 0;font-size:10px;">
+              <span style="width:92px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(r.approachLabel)} ${escHtml(r.movement)}</span>
+              <div style="flex:1;height:12px;background:#e2e8f0;border-radius:3px;overflow:hidden;">
+                <div style="width:${pct}%;height:100%;background:${losHex(r.los)};"></div>
+              </div>
+              <span style="width:155px;font-family:monospace;text-align:right;">D:${r.demandVph} A:${r.adjFlowVph} · v/c ${r.vcRatio.toFixed(2)} · LOS ${r.los}</span>
+            </div>`;
+          }).join('');
+          return `<div class="card" style="margin-bottom:10px;page-break-inside:avoid;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong>${escHtml(nodeName)}</strong>
+              <span style="background:${losHex(nodeLos)};color:#fff;padding:2px 8px;border-radius:10px;font-weight:700;font-size:11px;">Site LOS ${nodeLos} (${avgD.toFixed(1)}s)</span>
+            </div>
+            ${bars}
+          </div>`;
+        }).join('');
+      })()
+    : '<p>No intersection movements available yet. Build roads and add volumes first.</p>';
 
   const html = `<!doctype html>
 <html>
@@ -777,36 +818,41 @@ export function exportSIDRAReportHTML(report: FullSIDRAReport, networkName: stri
   h1 { font-size: 20px; margin: 0 0 4px; }
   h2 { font-size: 13px; margin: 20px 0 6px; padding-bottom: 3px; border-bottom: 2px solid #0f172a; }
   .meta { color: #475569; margin-bottom: 14px; }
-  .kpi { display: flex; gap: 16px; margin-bottom: 16px; }
+  .kpi { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
   .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 14px; background: #f8fafc; }
   .val { font-size: 16px; font-weight: 700; }
   table { border-collapse: collapse; width: 100%; margin-bottom: 8px; }
   th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; }
   th { background: #f1f5f9; font-weight: 600; }
   tr:nth-child(even) td { background: #f8fafc; }
-  @media print { body { margin: 10mm; } h2 { page-break-after: avoid; } table { page-break-inside: auto; } }
+  .noprint { margin-bottom: 14px; padding: 8px 12px; background: #0f172a; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
+  @media print { .noprint { display: none; } body { margin: 10mm; } h2 { page-break-after: avoid; } table { page-break-inside: auto; } }
 </style>
 </head>
 <body>
-  <h1>CorSim — SIDRA Site Output Reports</h1>
+  <button class="noprint" onclick="window.print()">Download / Print as PDF</button>
+  <h1>CorSim — Site Output Reports</h1>
   <div class="meta">${escHtml(networkName)} · Generated ${escHtml(report.generatedAt)}</div>
   <div class="kpi">
-    <div class="card"><div>Overall LOS</div><div class="val">${escHtml(report.overallLOS)}</div></div>
+    <div class="card"><div>Overall LOS</div><div class="val" style="color:${losHex(report.overallLOS)}">${escHtml(report.overallLOS)}</div></div>
     <div class="card"><div>Avg Delay</div><div class="val">${escHtml(report.overallDelaySec)} s/veh</div></div>
     <div class="card"><div>Overall v/c</div><div class="val">${escHtml(report.overallVC)}</div></div>
     <div class="card"><div>Total Flow</div><div class="val">${escHtml(report.totalFlowVph)} veh/h</div></div>
     <div class="card"><div>Fuel / CO₂</div><div class="val">${escHtml(report.fuelTotals.fuelLph)} L/h · ${escHtml(report.fuelTotals.co2Kgph)} kg/h</div></div>
   </div>
-  ${tableHtml('1. Movement Summary', ['Site', 'App', 'Road', 'Mvt', 'Dem', 'Adj', 'HV%', 'Sat', 'Cap', 'v/c', 'Delay', 'LOS', 'Q95 veh', 'Q95 m', 'Spd', 'Stops', 'Sig'], report.movements.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.movement, r.demandVph, r.adjFlowVph, r.hvPct, r.satFlowVph, r.capacityVph, r.vcRatio, r.controlDelay, r.los, r.queue95Veh, r.queue95m, r.avgSpeedKmh, r.stopRate, r.signalCode]))}
-  ${tableHtml('2. Lane Summary', ['Site', 'App', 'Road', 'Ln', 'Mvts', 'W(m)', 'Ctrl', 'Flow', 'Sat', 'Cap', 'v/c', 'Util%', 'Delay', 'LOS', 'Q95 veh', 'Q95 m'], report.lanes.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.laneNumber, r.movements, r.widthM, r.control, r.flowVph, r.satFlowVph, r.capacityVph, r.vcRatio, r.utilPct, r.delaySec, r.los, r.queue95Veh, r.queue95m]))}
+  <h2>Graphical Site Output Displays (Demand, Arrival &amp; LOS)</h2>
+  ${displayBlocks}
+  ${tableHtml('1. Movement Summary (Demand, Arrival, DOS, Delay & LOS)', ['Site', 'App', 'Road', 'Mvt', 'Demand', 'Arrival', 'HV%', 'Sat', 'Cap', 'DOS (v/c)', 'Delay', 'LOS', 'Q95 veh', 'Q95 m', 'Spd', 'Stops', 'Sig'], report.movements.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.movement, r.demandVph, r.adjFlowVph, r.hvPct, r.satFlowVph, r.capacityVph, r.vcRatio, r.controlDelay, r.los, r.queue95Veh, r.queue95m, r.avgSpeedKmh, r.stopRate, r.signalCode]))}
+  ${tableHtml('2. Lane Summary (Demand, Arrival, Capacity, DOS, Util% & LOS)', ['Site', 'App', 'Road', 'Ln', 'Mvts', 'W(m)', 'Ctrl', 'Demand', 'Arrival', 'Sat', 'Cap', 'DOS', 'Util%', 'Delay', 'LOS', 'Q95 veh', 'Q95 m'], report.lanes.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.laneNumber, r.movements, r.widthM, r.control, r.flowVph, Math.round(r.flowVph * 0.96), r.satFlowVph, r.capacityVph, r.vcRatio, r.utilPct, r.delaySec, r.los, r.queue95Veh, r.queue95m]))}
   ${tableHtml('3. Fuel, Emissions & Cost', ['Site', 'App', 'Road', 'Flow', 'Fuel L/h', 'L/100km', 'CO₂ kg/h', 'CO kg/h', 'NOx kg/h', 'HC kg/h', 'Stops/h', 'Cost $/h'], [...report.fuel.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.flowVph, r.fuelLph, r.fuelPer100km, r.co2Kgph, r.coKgph, r.noxKgph, r.hcKgph, r.stopCountPerHour, r.costPerHour]), ['TOTAL', '', '', '', report.fuelTotals.fuelLph, '', report.fuelTotals.co2Kgph, report.fuelTotals.coKgph, report.fuelTotals.noxKgph, report.fuelTotals.hcKgph, '', report.fuelTotals.costPerHour]])}
   ${tableHtml('4. Queue Analysis', ['Site', 'App', 'Road', 'Avg Q', 'Q95 veh', 'Q95 m', 'Storage m', 'Ratio %', 'Risk'], report.queues.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.avgQueueVeh, r.queue95Veh, r.queue95m, r.availableStorageM, r.storageRatioPct, r.spillbackRisk]))}
   ${tableHtml('5. Pedestrian Analysis', ['Site', 'App', 'Road', 'Len m', 'Cross s', 'Min G s', 'Ped/h', 'Delay s', 'LOS', 'Conflict'], report.pedestrians.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.crosswalkLengthM, r.crossingTimeSec, r.minPedGreenSec, r.pedFlowPph, r.avgDelaySec, r.los, r.conflictLevel]))}
-  ${tableHtml('6. Phasing & Timing Summary', ['Site', '#', 'Phase', 'Keys', 'G', 'Y', 'AR', 'Total', 'Split %', 'Eff g', 'g/C', 'Critical'], report.phases.map((r) => [r.nodeName, r.phaseIndex, r.phaseName, r.greenKeys, r.greenSec, r.yellowSec, r.allRedSec, r.totalSec, r.splitPct, r.effectiveGreenSec, r.greenRatio, r.isCritical ? 'Yes' : 'No']))}
+  ${tableHtml('6. Phasing Summary & Timing Analysis', ['Site', '#', 'Phase', 'Keys', 'G', 'Y', 'AR', 'Total', 'Split %', 'Eff g', 'g/C', 'Critical'], report.phases.map((r) => [r.nodeName, r.phaseIndex, r.phaseName, r.greenKeys, r.greenSec, r.yellowSec, r.allRedSec, r.totalSec, r.splitPct, r.effectiveGreenSec, r.greenRatio, r.isCritical ? 'Yes' : 'No']))}
   ${tableHtml('7. Critical Movements', ['Site', 'Phase', 'Road', 'Mvt', 'Flow', 'Sat', 'v/s', 'Sum Y', 'PSC %', 'Xp'], report.criticalMovements.map((r) => [r.nodeName, r.phaseName, r.roadName, r.movement, r.flowVph, r.satFlowVph, r.flowRatio, r.sumCriticalY, r.practicalSpareCapPct, r.degSatXp]))}
   ${tableHtml('8. Movement Timing', ['Site', 'App', 'Road', 'Mvt', 'Start', 'End', 'Green', 'Eff g', 'Red', 'Code'], report.movementTimings.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.movement, r.greenStartSec, r.greenEndSec, r.displayedGreenSec, r.effectiveGreenSec, r.redDurationSec, r.signalCode]))}
   ${tableHtml('9. Saturation Flows', ['Site', 'App', 'Road', 'Lns', 's0', 'fw', 'fHV', 'fg', 'fLU', 'fTurn', 'Adj s'], report.saturationFlows.map((r) => [r.nodeName, r.approachLabel, r.roadName, r.lanes, r.baseS0, r.fw, r.fHV, r.fg, r.fLU, r.fTurn, r.adjSatFlowVph]))}
   ${tableHtml('10. Signal Coordination', ['Corridor', 'From', 'To', 'Dist m', 'Spd', 'TT s', 'Offset s', 'Ideal s', 'Delta s', 'PF', 'Quality'], report.coordination.map((r) => [r.corridorName, r.fromNode, r.toNode, r.distanceM, r.speedKmh, r.travelTimeSec, r.actualOffsetSec, r.idealOffsetSec, r.offsetDeltaSec, r.progressionFactor, r.quality]))}
+  ${mode === 'pdf' ? '<script>setTimeout(function(){ try { window.print(); } catch(e){} }, 250);</script>' : ''}
 </body>
 </html>`;
 
@@ -814,7 +860,7 @@ export function exportSIDRAReportHTML(report: FullSIDRAReport, networkName: stri
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `corsim-sidra-site-reports.html`;
+  a.download = `corsim-site-output-reports.html`;
   a.click();
   URL.revokeObjectURL(url);
 }

@@ -21,6 +21,14 @@ export function getTileUrl(
       return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
     case 'satellite':
       return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+    case 'google_satellite':
+      return `https://mt1.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`;
+    case 'google_traffic':
+      return `https://mt1.google.com/vt/lyrs=m,traffic&x=${x}&y=${y}&z=${z}`;
+    case 'google_roadmap':
+      return `https://mt1.google.com/vt/lyrs=m&x=${x}&y=${y}&z=${z}`;
+    case 'google_hybrid':
+      return `https://mt1.google.com/vt/lyrs=y&x=${x}&y=${y}&z=${z}`;
     case 'light':
       return `https://a.basemaps.cartocdn.com/light_all/${z}/${x}/${y}.png`;
     case 'dark':
@@ -286,8 +294,12 @@ export async function buildMapGroundCanvas3D(
 
 export const MAP_PROVIDER_LABELS: { id: MapLayerType; label: string }[] = [
   { id: 'none', label: 'None (CAD)' },
+  { id: 'google_satellite', label: 'Google Satellite' },
+  { id: 'google_traffic', label: 'Google Traffic' },
+  { id: 'google_hybrid', label: 'Google Hybrid' },
+  { id: 'google_roadmap', label: 'Google Maps' },
+  { id: 'satellite', label: 'Esri Satellite' },
   { id: 'osm', label: 'OpenStreetMap' },
-  { id: 'satellite', label: 'Satellite Aerial' },
   { id: 'light', label: 'Light Basemap' },
   { id: 'dark', label: 'Dark Basemap' },
   { id: 'topo', label: 'Topographic' },

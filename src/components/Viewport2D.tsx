@@ -15,7 +15,18 @@ import { Camera2D, render2DScene } from '../engine/canvas2d';
 import { distanceToRoad, sampleRoadAt } from '../engine/geometry';
 import { snapWorldPoint } from '../engine/analysis';
 import { TrafficSimulation } from '../engine/simulation';
-import { EditorTool, PlaceableKind, SelectionTarget, SimulationSnapshot, SiteDisplayMode } from '../types/traffic';
+import {
+  ControlType,
+  EditorTool,
+  IntersectionNode,
+  PlaceableKind,
+  RoadSegment,
+  RoadSurfaceTexture,
+  SelectionTarget,
+  SideOption,
+  SimulationSnapshot,
+  SiteDisplayMode,
+} from '../types/traffic';
 
 interface Viewport2DProps {
   simRef: React.MutableRefObject<TrafficSimulation>;
@@ -24,7 +35,14 @@ interface Viewport2DProps {
   activePlaceable?: PlaceableKind | null;
   riverDraftPoints?: { x: number; z: number }[];
   selection: SelectionTarget | null;
+  selections?: SelectionTarget[];
   onSelect: (target: SelectionTarget | null) => void;
+  onMultiSelect?: (targets: SelectionTarget[]) => void;
+  onMoveMultiple?: (dx: number, dz: number) => void;
+  onUpdateRoad?: (roadId: string, patch: Partial<RoadSegment>) => void;
+  onUpdateNode?: (nodeId: string, patch: Partial<IntersectionNode>) => void;
+  onDeleteTarget?: (target: SelectionTarget) => void;
+  onDeleteMultiple?: () => void;
   onAddNode: (x: number, z: number) => string;
   onConnectRoad: (fromNodeId: string, toNodeId: string, customName?: string) => void;
   onAddIsland: (x: number, z: number) => void;
@@ -43,6 +61,7 @@ interface Viewport2DProps {
   losMode?: boolean;
   siteDisplayMode?: SiteDisplayMode;
   showStreetNames?: boolean;
+  showConnectors?: boolean;
   onToggleStreetNames?: () => void;
 }
 
@@ -53,7 +72,14 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   activePlaceable,
   riverDraftPoints,
   selection,
+  selections = [],
   onSelect,
+  onMultiSelect,
+  onMoveMultiple,
+  onUpdateRoad,
+  onUpdateNode,
+  onDeleteTarget,
+  onDeleteMultiple,
   onAddNode,
   onConnectRoad,
   onAddIsland,
@@ -72,6 +98,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   losMode = false,
   siteDisplayMode,
   showStreetNames = true,
+  showConnectors = true,
   onToggleStreetNames,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -90,18 +117,27 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   const [roadDraftFromId, setRoadDraftFromId] = useState<string | null>(null);
   const [newRoadName, setNewRoadName] = useState('');
   const [cursorWorld, setCursorWorld] = useState<{ x: number; z: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    sx: number;
+    sy: number;
+    wx: number;
+    wz: number;
+    target: SelectionTarget;
+  } | null>(null);
 
   const dragRef = useRef<{
     active: boolean;
-    mode: 'pan' | 'node' | 'island' | 'splice' | 'asset' | 'prop' | 'stopline';
+    mode: 'pan' | 'node' | 'island' | 'splice' | 'asset' | 'prop' | 'stopline' | 'multi';
     id?: string;
     spliceIndex?: number;
     stopEnd?: 'from' | 'to';
     startX: number;
     startY: number;
+    lastWx: number;
+    lastWz: number;
     origX: number;
     origZ: number;
-  }>({ active: false, mode: 'pan', startX: 0, startY: 0, origX: 0, origZ: 0 });
+  }>({ active: false, mode: 'pan', startX: 0, startY: 0, lastWx: 0, lastWz: 0, origX: 0, origZ: 0 });
 
   // Fit view nicely when switching networks
   useEffect(() => {
@@ -137,6 +173,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     showGrid,
     showLabels,
     showStreetNames,
+    showConnectors,
     showArrows,
     showQueueBars,
     showConflicts,
@@ -144,6 +181,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     losMode,
     siteDisplayMode,
     selection,
+    selections,
     hoverRoadId,
     hoverNodeId,
     hoverErrorId,
@@ -157,6 +195,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     showGrid,
     showLabels,
     showStreetNames,
+    showConnectors,
     showArrows,
     showQueueBars,
     showConflicts,
@@ -164,6 +203,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     losMode,
     siteDisplayMode,
     selection,
+    selections,
     hoverRoadId,
     hoverNodeId,
     hoverErrorId,
@@ -195,6 +235,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           render2DScene(ctx, w, h, simRef.current, snapshotRef.current, camRef.current, {
             showLabels: optsRef.current.showLabels,
             showStreetNames: optsRef.current.showStreetNames,
+            showConnectors: optsRef.current.showConnectors,
             showSignals: true,
             showArrows: optsRef.current.showArrows,
             showQueueBars: optsRef.current.showQueueBars,
@@ -204,6 +245,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             losMode: optsRef.current.losMode,
             siteDisplayMode: optsRef.current.siteDisplayMode,
             selection: optsRef.current.selection,
+            selections: optsRef.current.selections,
             hoverRoadId: optsRef.current.hoverRoadId,
             hoverNodeId: optsRef.current.hoverNodeId,
             hoverErrorId: optsRef.current.hoverErrorId,
@@ -371,13 +413,31 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const w = screenToWorld(e.clientX, e.clientY);
+    if (e.button !== 2) setCtxMenu(null);
 
-    // Right-click on a splice handle deletes it
+    // Right-click: end road creation, delete splice handle, or open context menu
     if (e.button === 2) {
+      if (activeTool === 'road' && roadDraftFromId) {
+        setRoadDraftFromId(null);
+        setCtxMenu(null);
+        return;
+      }
       const sp = findSpliceHandle(w.x, w.z);
       if (sp) {
         onDeleteSplicePoint(sp.roadId, sp.index);
         onSelect({ kind: 'road', id: sp.roadId });
+        setCtxMenu(null);
+        return;
+      }
+      const hit = findHit(w.x, w.z);
+      if (hit) {
+        onSelect(hit);
+        const rect = containerRef.current?.getBoundingClientRect();
+        const sx = rect ? e.clientX - rect.left : e.clientX;
+        const sy = rect ? e.clientY - rect.top : e.clientY;
+        setCtxMenu({ sx, sy, wx: w.x, wz: w.z, target: hit });
+      } else {
+        setCtxMenu(null);
       }
       return;
     }
@@ -386,7 +446,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
 
     // Middle mouse or Pan tool always pans
     if (e.button === 1 || activeTool === 'pan') {
-      dragRef.current = { active: true, mode: 'pan', startX: e.clientX, startY: e.clientY, origX: camRef.current.x, origZ: camRef.current.z };
+      dragRef.current = { active: true, mode: 'pan', startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: camRef.current.x, origZ: camRef.current.z };
       return;
     }
 
@@ -427,6 +487,8 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             spliceIndex: sp.index,
             startX: e.clientX,
             startY: e.clientY,
+            lastWx: w.x,
+            lastWz: w.z,
             origX: pt.x,
             origZ: pt.z,
           };
@@ -438,7 +500,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         onInsertSplicePoint(roadHit.id, w.x, w.z);
         onSelect(roadHit);
       } else {
-        dragRef.current = { active: true, mode: 'pan', startX: e.clientX, startY: e.clientY, origX: camRef.current.x, origZ: camRef.current.z };
+        dragRef.current = { active: true, mode: 'pan', startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: camRef.current.x, origZ: camRef.current.z };
       }
       return;
     }
@@ -454,6 +516,8 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           stopEnd: stHandle.end,
           startX: e.clientX,
           startY: e.clientY,
+          lastWx: w.x,
+          lastWz: w.z,
           origX: w.x,
           origZ: w.z,
         };
@@ -471,6 +535,8 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             spliceIndex: sp.index,
             startX: e.clientX,
             startY: e.clientY,
+            lastWx: w.x,
+            lastWz: w.z,
             origX: pt.x,
             origZ: pt.z,
           };
@@ -511,35 +577,63 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       return;
     }
 
-    // Select tool
+    // Select tool (with Ctrl+Click multi-select & drag-to-move)
     if (hit) {
+      const isMultiKey = e.ctrlKey || e.metaKey;
+      const inMulti = selections.some((s) => s.kind === hit.kind && s.id === hit.id);
+
+      if (isMultiKey && onMultiSelect) {
+        const next = inMulti
+          ? selections.filter((s) => !(s.kind === hit.kind && s.id === hit.id))
+          : [...selections, hit];
+        onMultiSelect(next);
+        onSelect(next[next.length - 1] ?? null);
+        return;
+      }
+
+      if (inMulti && selections.length > 1 && onMoveMultiple) {
+        dragRef.current = {
+          active: true,
+          mode: 'multi',
+          startX: e.clientX,
+          startY: e.clientY,
+          lastWx: w.x,
+          lastWz: w.z,
+          origX: w.x,
+          origZ: w.z,
+        };
+        return;
+      }
+
+      if (onMultiSelect) onMultiSelect([hit]);
       onSelect(hit);
       simRef.current.selectedVehicleId = hit.kind === 'vehicle' ? Number(hit.id) : null;
       if (hit.kind === 'node') {
         const n = simRef.current.network.nodes.find((nd) => nd.id === hit.id);
         if (n) {
-          dragRef.current = { active: true, mode: 'node', id: n.id, startX: e.clientX, startY: e.clientY, origX: n.x, origZ: n.z };
+          dragRef.current = { active: true, mode: 'node', id: n.id, startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: n.x, origZ: n.z };
         }
       } else if (hit.kind === 'island') {
         const isl = simRef.current.network.islands.find((i) => i.id === hit.id);
         if (isl) {
-          dragRef.current = { active: true, mode: 'island', id: isl.id, startX: e.clientX, startY: e.clientY, origX: isl.x, origZ: isl.z };
+          dragRef.current = { active: true, mode: 'island', id: isl.id, startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: isl.x, origZ: isl.z };
         }
       } else if (hit.kind === 'asset') {
         const a = (simRef.current.network.assets || []).find((x) => x.id === hit.id);
         if (a) {
-          dragRef.current = { active: true, mode: 'asset', id: a.id, startX: e.clientX, startY: e.clientY, origX: a.x, origZ: a.z };
+          dragRef.current = { active: true, mode: 'asset', id: a.id, startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: a.x, origZ: a.z };
         }
       } else if (hit.kind === 'prop') {
         const p = (simRef.current.network.envProps || []).find((x) => x.id === hit.id);
         if (p) {
-          dragRef.current = { active: true, mode: 'prop', id: p.id, startX: e.clientX, startY: e.clientY, origX: p.x, origZ: p.z };
+          dragRef.current = { active: true, mode: 'prop', id: p.id, startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: p.x, origZ: p.z };
         }
       }
     } else {
+      if (onMultiSelect) onMultiSelect([]);
       onSelect(null);
       simRef.current.selectedVehicleId = null;
-      dragRef.current = { active: true, mode: 'pan', startX: e.clientX, startY: e.clientY, origX: camRef.current.x, origZ: camRef.current.z };
+      dragRef.current = { active: true, mode: 'pan', startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: camRef.current.x, origZ: camRef.current.z };
     }
   };
 
@@ -553,6 +647,14 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       if (dragRef.current.mode === 'pan') {
         camRef.current.x = dragRef.current.origX - dx / camRef.current.zoom;
         camRef.current.z = dragRef.current.origZ - dy / camRef.current.zoom;
+      } else if (dragRef.current.mode === 'multi' && onMoveMultiple) {
+        const dWx = w.x - dragRef.current.lastWx;
+        const dWz = w.z - dragRef.current.lastWz;
+        if (Math.hypot(dWx, dWz) > 0.05) {
+          onMoveMultiple(dWx, dWz);
+          dragRef.current.lastWx = w.x;
+          dragRef.current.lastWz = w.z;
+        }
       } else if (dragRef.current.mode === 'stopline' && dragRef.current.id && dragRef.current.stopEnd && onMoveStopLine) {
         const g = simRef.current.geoms.get(dragRef.current.id);
         if (g) {
@@ -572,24 +674,24 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         const rawZ = dragRef.current.origZ + dy / camRef.current.zoom;
         const snapped = snapWorldPoint(rawX, rawZ, simRef.current.network, simRef.current.geoms);
         onMoveSplicePoint(dragRef.current.id, dragRef.current.spliceIndex, snapped.x, snapped.z);
-      } else if (dragRef.current.mode === 'node' && dragRef.current.id && Math.hypot(dx, dy) > 4) {
+      } else if (dragRef.current.mode === 'node' && dragRef.current.id && Math.hypot(dx, dy) > 1.5) {
         const rawX = dragRef.current.origX + dx / camRef.current.zoom;
         const rawZ = dragRef.current.origZ + dy / camRef.current.zoom;
         const snapped = snapWorldPoint(rawX, rawZ, simRef.current.network, simRef.current.geoms, dragRef.current.id);
         onMoveNode(dragRef.current.id, snapped.x, snapped.z);
-      } else if (dragRef.current.mode === 'island' && dragRef.current.id && Math.hypot(dx, dy) > 4) {
+      } else if (dragRef.current.mode === 'island' && dragRef.current.id && Math.hypot(dx, dy) > 1.5) {
         onMoveIsland(
           dragRef.current.id,
           Math.round((dragRef.current.origX + dx / camRef.current.zoom) * 2) / 2,
           Math.round((dragRef.current.origZ + dy / camRef.current.zoom) * 2) / 2,
         );
-      } else if (dragRef.current.mode === 'asset' && dragRef.current.id && onMoveAsset && Math.hypot(dx, dy) > 3) {
+      } else if (dragRef.current.mode === 'asset' && dragRef.current.id && onMoveAsset && Math.hypot(dx, dy) > 1.5) {
         onMoveAsset(
           dragRef.current.id,
           Math.round((dragRef.current.origX + dx / camRef.current.zoom) * 2) / 2,
           Math.round((dragRef.current.origZ + dy / camRef.current.zoom) * 2) / 2,
         );
-      } else if (dragRef.current.mode === 'prop' && dragRef.current.id && onMoveProp && Math.hypot(dx, dy) > 3) {
+      } else if (dragRef.current.mode === 'prop' && dragRef.current.id && onMoveProp && Math.hypot(dx, dy) > 1.5) {
         onMoveProp(
           dragRef.current.id,
           Math.round((dragRef.current.origX + dx / camRef.current.zoom) * 2) / 2,
@@ -612,8 +714,16 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    camRef.current.zoom = Math.max(1.2, Math.min(22, camRef.current.zoom * factor));
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const before = screenToWorld(e.clientX, e.clientY);
+    const factor = e.deltaY < 0 ? 1.14 : 0.87;
+    const nextZoom = Math.max(0.8, Math.min(26, camRef.current.zoom * factor));
+    camRef.current.zoom = nextZoom;
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    camRef.current.x = before.x - (sx - rect.width / 2) / nextZoom;
+    camRef.current.z = before.z - (sy - rect.height / 2) / nextZoom;
   };
 
   const fitView = () => {
@@ -671,8 +781,21 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           </label>
           <span className="text-slate-300">|</span>
           <span className="text-[11px] text-slate-600">
-            {roadDraftFromId ? 'Click end node or canvas to finish' : 'Click start node or canvas'}
+            {roadDraftFromId ? 'Click end or right-click to finish' : 'Click start node or canvas'}
           </span>
+        </div>
+      )}
+      {selections.length > 1 && (
+        <div className="absolute top-3 right-3 flex items-center gap-2 rounded-md border border-sky-300 bg-sky-50/95 px-2.5 py-1 text-[11px] font-medium text-sky-900 shadow-sm">
+          <span>{selections.length} objects selected · Drag to move together</span>
+          {onDeleteMultiple && (
+            <button
+              onClick={onDeleteMultiple}
+              className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+            >
+              Delete All
+            </button>
+          )}
         </div>
       )}
       {(activeTool === 'node' || activeTool === 'island' || activeTool === 'median' || activeTool === 'splice' || activeTool === 'place' || activeTool === 'river') && (
@@ -685,6 +808,208 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           {activeTool === 'river' && 'Click canvas to add river channel points · Use Finish in World tab'}
         </div>
       )}
+
+      {/* Right-click context menu */}
+      {ctxMenu && (() => {
+        const net = simRef.current.network;
+        const road = ctxMenu.target.kind === 'road' ? net.roads.find((r) => r.id === ctxMenu.target.id) : null;
+        const node = ctxMenu.target.kind === 'node' ? net.nodes.find((n) => n.id === ctxMenu.target.id) : null;
+        const close = () => setCtxMenu(null);
+        const menuX = Math.min(ctxMenu.sx, (containerRef.current?.clientWidth ?? 800) - 210);
+        const menuY = Math.min(ctxMenu.sy, (containerRef.current?.clientHeight ?? 600) - 310);
+
+        return (
+          <div
+            className="absolute z-40 w-52 rounded-lg border border-slate-200 bg-white py-1 text-[11px] shadow-xl"
+            style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {road && (
+              <>
+                <div className="border-b border-slate-100 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Road: {road.name}
+                </div>
+                <button
+                  onClick={() => { onInsertSplicePoint(road.id, ctxMenu.wx, ctxMenu.wz); close(); }}
+                  className="block w-full px-3 py-1.5 text-left hover:bg-slate-100"
+                >
+                  Add Splice Point Here
+                </button>
+                <div className="border-t border-slate-100 px-3 py-1">
+                  <div className="mb-1 text-[9px] font-semibold uppercase text-slate-400">Direction / One-Way</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([['none', '2-Way'], ['forward', 'Fwd'], ['backward', 'Rev']] as const).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        onClick={() => { onUpdateRoad?.(road.id, { oneWay: val }); close(); }}
+                        className={`rounded border py-0.5 text-[10px] font-medium ${
+                          (road.oneWay ?? 'none') === val
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="border-t border-slate-100 px-3 py-1">
+                  <div className="mb-1 text-[9px] font-semibold uppercase text-slate-400">Surface Texture</div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['tarmac', 'concrete', 'brick', 'gravel'] as RoadSurfaceTexture[]).map((tex) => (
+                      <button
+                        key={tex}
+                        onClick={() => { onUpdateRoad?.(road.id, { surfaceTexture: tex }); close(); }}
+                        className={`rounded border py-0.5 text-[9px] capitalize ${
+                          (road.surfaceTexture ?? 'tarmac') === tex
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {tex.slice(0, 4)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {([
+                  ['Curb', 'curbSide', road.curbSide ?? 'both'],
+                  ['Sidewalk', 'sidewalkSide', road.sidewalkSide ?? (road.sidewalksEnabled ? 'both' : 'none')],
+                  ['Cycle Lane', 'bikeLaneSide', road.bikeLaneSide ?? (road.bikeLaneEnabled ? 'both' : 'none')],
+                ] as const).map(([label, field, current]) => (
+                  <div key={field} className="border-t border-slate-100 px-3 py-1">
+                    <div className="mb-1 text-[9px] font-semibold uppercase text-slate-400">{label}</div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['none', 'left', 'right', 'both'] as SideOption[]).map((side) => (
+                        <button
+                          key={side}
+                          onClick={() => {
+                            if (field === 'curbSide') {
+                              onUpdateRoad?.(road.id, { curbSide: side });
+                            } else if (field === 'sidewalkSide') {
+                              onUpdateRoad?.(road.id, { sidewalkSide: side, sidewalksEnabled: side !== 'none' });
+                            } else {
+                              onUpdateRoad?.(road.id, {
+                                bikeLaneSide: side,
+                                bikeLaneEnabled: side !== 'none',
+                                bikeLaneBothSides: side === 'both',
+                              });
+                            }
+                            close();
+                          }}
+                          className={`rounded border py-0.5 text-[9px] capitalize ${
+                            current === side
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {side}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                <button
+                  onClick={() => { onCycleMedian(road.id); close(); }}
+                  className="block w-full border-t border-slate-100 px-3 py-1.5 text-left hover:bg-slate-100"
+                >
+                  Cycle Median Type
+                </button>
+                <button
+                  onClick={() => { onDeleteTarget?.(ctxMenu.target); close(); }}
+                  className="block w-full border-t border-slate-100 px-3 py-1.5 text-left font-semibold text-rose-600 hover:bg-rose-50"
+                >
+                  Delete Road
+                </button>
+              </>
+            )}
+
+            {node && (
+              <>
+                <div className="border-b border-slate-100 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  {node.name}
+                </div>
+                <div className="px-3 py-1">
+                  <div className="mb-1 text-[9px] font-semibold uppercase text-slate-400">Control / Stopline</div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {([
+                      ['signal', 'Signal'],
+                      ['awsc', 'Stop (AWSC)'],
+                      ['yield', 'Yield'],
+                      ['roundabout', 'Roundabout'],
+                    ] as [ControlType, string][]).map(([ct, lbl]) => (
+                      <button
+                        key={ct}
+                        onClick={() => { onUpdateNode?.(node.id, { controlType: ct }); close(); }}
+                        className={`rounded border py-1 text-[10px] font-medium ${
+                          node.controlType === ct
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    onUpdateNode?.(node.id, {
+                      pedestrianCrossing: {
+                        id: node.pedestrianCrossing?.id ?? `ped_${node.id}`,
+                        mode: node.pedestrianCrossing?.mode === 'none' ? 'full' : 'none',
+                        crossingDistanceM: node.pedestrianCrossing?.crossingDistanceM ?? 14,
+                        conflictZoneLengthM: node.pedestrianCrossing?.conflictZoneLengthM ?? 8,
+                        opposingPedFactor: node.pedestrianCrossing?.opposingPedFactor ?? 1.0,
+                        practicalDOS: node.pedestrianCrossing?.practicalDOS ?? 0.85,
+                        satFlowPph: node.pedestrianCrossing?.satFlowPph ?? 12000,
+                        walkingSpeedMs: node.pedestrianCrossing?.walkingSpeedMs ?? 1.3,
+                        approachDistM: node.pedestrianCrossing?.approachDistM ?? 20,
+                        downstreamDistM: node.pedestrianCrossing?.downstreamDistM ?? 20,
+                        queueSpaceM: node.pedestrianCrossing?.queueSpaceM ?? 1.0,
+                        walkGreenSec: node.pedestrianCrossing?.walkGreenSec ?? 7,
+                        clearanceSec: node.pedestrianCrossing?.clearanceSec ?? 12,
+                      },
+                    });
+                    close();
+                  }}
+                  className="block w-full border-t border-slate-100 px-3 py-1.5 text-left hover:bg-slate-100"
+                >
+                  Toggle Pedestrian Cycle
+                </button>
+                <button
+                  onClick={() => {
+                    onUpdateNode?.(node.id, { showConnectors: node.showConnectors === false });
+                    close();
+                  }}
+                  className="block w-full border-t border-slate-100 px-3 py-1.5 text-left hover:bg-slate-100"
+                >
+                  {node.showConnectors === false ? 'Show Connectors' : 'Hide Connectors'}
+                </button>
+                <button
+                  onClick={() => { onDeleteTarget?.(ctxMenu.target); close(); }}
+                  className="block w-full border-t border-slate-100 px-3 py-1.5 text-left font-semibold text-rose-600 hover:bg-rose-50"
+                >
+                  Delete Intersection
+                </button>
+              </>
+            )}
+
+            {!road && !node && (
+              <>
+                <div className="border-b border-slate-100 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  {ctxMenu.target.kind}
+                </div>
+                <button
+                  onClick={() => { onDeleteTarget?.(ctxMenu.target); close(); }}
+                  className="block w-full px-3 py-1.5 text-left font-semibold text-rose-600 hover:bg-rose-50"
+                >
+                  Delete Selected Object
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Compact bottom-right 2D layer & zoom toolbar */}
       <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-sm">

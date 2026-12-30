@@ -488,7 +488,8 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
           {(selectedAsset.type === 'guardrail' ||
             selectedAsset.type === 'bus_stop' ||
             selectedAsset.type === 'parking_bay') && (
-            <div className="space-y-1">
+            <>
+              <div className="space-y-1">
               <div className="flex justify-between text-[11px]">
                 <span className="text-slate-600">
                   {selectedAsset.type === 'bus_stop'
@@ -499,16 +500,55 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
                 </span>
                 <span className="font-mono-num">{(selectedAsset.length ?? 12).toFixed(1)} m</span>
               </div>
-              <input
-                type="range"
-                min={6}
-                max={42}
-                step={1}
-                value={selectedAsset.length ?? 12}
-                onChange={(e) => onUpdateAsset(selectedAsset.id, { length: Number(e.target.value) })}
-                className="w-full"
-              />
-            </div>
+                <input
+                  type="range"
+                  min={6}
+                  max={42}
+                  step={1}
+                  value={selectedAsset.length ?? 12}
+                  onChange={(e) => onUpdateAsset(selectedAsset.id, { length: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+              {selectedAsset.type === 'bus_stop' && (
+                <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-600">Bay Width (m)</span>
+                      <input
+                        type="number"
+                        min={2.2}
+                        max={6}
+                        step={0.2}
+                        value={selectedAsset.width ?? 3.4}
+                        onChange={(e) => onUpdateAsset(selectedAsset.id, { width: Number(e.target.value) })}
+                        className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-600">Waiting People</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={16}
+                        step={1}
+                        value={selectedAsset.waitingCount ?? 3}
+                        onChange={(e) => onUpdateAsset(selectedAsset.id, { waitingCount: Math.max(0, Number(e.target.value)) })}
+                        className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      />
+                    </label>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selectedAsset.mergedWithRoad !== false}
+                      onChange={(e) => onUpdateAsset(selectedAsset.id, { mergedWithRoad: e.target.checked })}
+                    />
+                    Merged cleanly with road curb
+                  </label>
+                </div>
+              )}
+            </>
           )}
 
           {selectedAsset.type === 'sign_speed' && (
@@ -673,6 +713,18 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
                 />
               </label>
             </div>
+          )}
+
+          {selectedProp.type === 'billboard' && (
+            <label className="block space-y-1">
+              <span className="text-[10px] text-slate-500">Billboard Text</span>
+              <input
+                type="text"
+                value={selectedProp.text ?? 'DRIVE SAFE'}
+                onChange={(e) => onUpdateProp(selectedProp.id, { text: e.target.value })}
+                className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+              />
+            </label>
           )}
         </section>
       )}

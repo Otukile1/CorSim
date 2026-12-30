@@ -740,14 +740,55 @@ export class TrafficSimulation {
     if (id !== null) this.selectedVehicleId = id;
   }
 
+  public getPhaseInfo(): { phase: 'warmup' | 'analysis' | 'cooldown'; progress: number; slice: number; scale: number } {
+    const cfg = this.network.simPhases;
+    if (!cfg || !cfg.enabled) {
+      return { phase: 'analysis', progress: Math.min(1, this.simTime / 3600), slice: 1, scale: 1.0 };
+    }
+    const wDur = Math.max(0, cfg.warmupSec);
+    const aDur = Math.max(60, cfg.analysisSec);
+    const cDur = Math.max(0, cfg.cooldownSec);
+    const phf = Math.max(0.65, Math.min(1.0, this.network.peakHourFactor || 0.92));
+
+    if (this.simTime < wDur) {
+      return {
+        phase: 'warmup',
+        progress: wDur > 0 ? Math.max(0, this.simTime / wDur) : 1,
+        slice: 0,
+        scale: cfg.warmupFactor ?? 0.65,
+      };
+    }
+    const aT = this.simTime - wDur;
+    if (aT < aDur) {
+      const idx = Math.min(3, Math.floor((aT / aDur) * 4));
+      const sliceFactor = cfg.sliceFactors?.[idx] ?? 1.0;
+      return {
+        phase: 'analysis',
+        progress: aT / aDur,
+        slice: idx + 1,
+        scale: sliceFactor / Math.max(0.85, phf),
+      };
+    }
+    const cT = aT - aDur;
+    return {
+      phase: 'cooldown',
+      progress: cDur > 0 ? Math.min(1, cT / cDur) : 1,
+      slice: 0,
+      scale: cT >= cDur ? 0.1 : (cfg.cooldownFactor ?? 0.45),
+    };
+  }
+
   public step(dt: number, manualInput?: ManualInput): void {
     const clampedDt = Math.min(0.1, Math.max(0.001, dt));
     this.simTime += clampedDt;
 
-    // 1. Spawn new vehicles according to approach demand
-    const mult = Math.max(0.1, this.network.demandMultiplier || 1.0);
+    // 1. Spawn new vehicles according to approach demand & Warm-up / Analysis / Cool-down phase
+    const phaseInfo = this.getPhaseInfo();
+    const mult = Math.max(0.05, (this.network.demandMultiplier || 1.0) * phaseInfo.scale);
     for (const geom of this.geoms.values()) {
-      if (geom.fromNode.controlType === 'external' && geom.road.volumeForward > 0) {
+      const allowFwd = geom.road.oneWay !== 'backward';
+      const allowBwd = geom.road.oneWay !== 'forward';
+      if (allowFwd && geom.fromNode.controlType === 'external' && geom.road.volumeForward > 0) {
         const key = `${geom.road.id}:fwd`;
         const ratePerSec = (geom.road.volumeForward * mult) / 3600;
         const acc = (this.spawnAccum.get(key) || 0) + ratePerSec * clampedDt;
@@ -761,7 +802,7 @@ export class TrafficSimulation {
           this.spawnAccum.set(key, acc);
         }
       }
-      if (geom.toNode.controlType === 'external' && geom.road.volumeBackward > 0) {
+      if (allowBwd && geom.toNode.controlType === 'external' && geom.road.volumeBackward > 0) {
         const key = `${geom.road.id}:bwd`;
         const ratePerSec = (geom.road.volumeBackward * mult) / 3600;
         const acc = (this.spawnAccum.get(key) || 0) + ratePerSec * clampedDt;
@@ -1525,6 +1566,7 @@ export class TrafficSimulation {
       ? intersections.reduce((worst, i) => (i.overallDelay > worst.overallDelay ? i : worst), intersections[0]).overallLOS
       : 'A';
 
+    const phaseInfo = this.getPhaseInfo();
     return {
       simTime: this.simTime,
       activeVehicles: this.vehicles.length,
@@ -1544,6 +1586,10 @@ export class TrafficSimulation {
       conflicts: this.conflicts,
       errors: this.errors,
       laneLOS,
+      simPhase: phaseInfo.phase,
+      simPhaseProgress: phaseInfo.progress,
+      simPhaseSlice: phaseInfo.slice,
+      simDemandScale: phaseInfo.scale,
     };
   }
 }

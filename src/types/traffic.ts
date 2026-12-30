@@ -26,6 +26,58 @@ export type SiteDisplayMode =
   | 'movement_flows'
   | 'demand_arrival';
 
+export type LeftPalletId =
+  | 'road'
+  | 'intersection'
+  | 'auxiliary'
+  | 'misc'
+  | 'demand';
+
+export type SideOption = 'none' | 'left' | 'right' | 'both';
+
+export type SimPhaseMode = 'warmup' | 'analysis' | 'cooldown';
+
+export interface SimulationPhaseConfig {
+  enabled: boolean;
+  warmupSec: number; // default 900 (15 min)
+  warmupFactor: number; // default 0.65 (65% of peak)
+  analysisSec: number; // default 3600 (60 min, four 15-min slices)
+  sliceFactors: [number, number, number, number]; // four 15-min slices inside peak window
+  cooldownSec: number; // default 900 (15 min)
+  cooldownFactor: number; // default 0.45
+}
+
+export interface PedestrianCrossingData {
+  id: string;
+  mode: 'none' | 'full' | 'staged';
+  crossingDistanceM: number; // default 14
+  conflictZoneLengthM: number; // default 8
+  opposingPedFactor: number; // default 1.0
+  practicalDOS: number; // default 0.85
+  satFlowPph: number; // default 12000 ped/h
+  walkingSpeedMs: number; // default 1.3 m/s
+  approachDistM: number; // default 20
+  downstreamDistM: number; // default 20
+  queueSpaceM: number; // default 1.0 m
+  walkGreenSec: number; // default 7
+  clearanceSec: number; // default 12
+  stage1DistM?: number;
+  stage2DistM?: number;
+}
+
+export interface GapAcceptanceData {
+  criticalGapLeftSec: number; // default 4.1
+  criticalGapThroughSec: number; // default 6.5
+  criticalGapRightSec: number; // default 6.2
+  followUpHeadwaySec: number; // default 2.2..3.5
+}
+
+export interface MovementSpeedData {
+  approachSpeedKmh: number;
+  exitSpeedKmh: number;
+  cruiseSpeedKmh?: number;
+}
+
 export interface FourStepZone {
   nodeId: string;
   production: number; // trips/h leaving zone
@@ -72,7 +124,18 @@ export type RoadStandard = 'SADC' | 'MUTCD';
 
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 
-export type MapLayerType = 'none' | 'osm' | 'satellite' | 'light' | 'dark' | 'topo' | 'custom';
+export type MapLayerType =
+  | 'none'
+  | 'osm'
+  | 'satellite'
+  | 'google_satellite'
+  | 'google_traffic'
+  | 'google_roadmap'
+  | 'google_hybrid'
+  | 'light'
+  | 'dark'
+  | 'topo'
+  | 'custom';
 
 export interface MapBackgroundConfig {
   provider: MapLayerType;
@@ -84,6 +147,7 @@ export interface MapBackgroundConfig {
   imageWidthM?: number;
   imageHeightM?: number;
   showIn3D?: boolean;
+  laneScaleFactor?: number; // calibrated from background map (default 1.0)
 }
 
 export interface AgentSizeMultiplier {
@@ -115,9 +179,18 @@ export interface ModelValidationError {
   targetId?: string;
 }
 
+export type LaneConfigKind = 'full' | 'short' | 'short_parking';
+export type LaneTypeKind = 'normal' | 'slip_low' | 'slip_high';
+
 export interface LaneConfig {
+  laneId?: string; // user-editable lane ID e.g. L1, L2
   width?: number; // individual lane width (m), falls back to road.laneWidth
   storageLength?: number; // dedicated turn-bay pocket storage length (m)
+  laneLengthM?: number; // explicit lane length (m)
+  laneKind?: LaneConfigKind; // full length, short, short with parking
+  laneType?: LaneTypeKind; // normal, slip/bypass low angle, slip/bypass high angle
+  baseSatFlow?: number; // basic lane saturation flow (pcu/h), default 1900
+  excludeFromSignalAnalysis?: boolean; // exclude slip/bypass lane from signal analysis
   control?: LaneControlType;
   speedLimitKmh?: number; // optional per-lane speed limit override
   signalCode?: 'auto' | SignalCode; // explicit G (permitted), g (restricted), Y, R override
@@ -145,6 +218,11 @@ export type StreetAssetType =
   | 'sign_yield'
   | 'sign_speed'
   | 'sign_warning'
+  | 'sign_hospital'
+  | 'sign_school'
+  | 'sign_ped_crossing'
+  | 'sign_bus_stop'
+  | 'wheelchair_ramp'
   | 'bus_stop'
   | 'parking_bay';
 
@@ -160,12 +238,16 @@ export interface StreetAsset {
   speedLimit?: number; // posted speed for sign_speed (km/h)
   nodeId?: string; // optional linked intersection for signal heads/masts
   roadId?: string; // optional linked road for signal phase sync
+  waitingCount?: number; // people waiting at bus stop
+  mergedWithRoad?: boolean; // bus stop bay merged smoothly into curb
+  label?: string;
 }
 
 export type EnvPropType =
   | 'building_low'
   | 'building_mid'
   | 'building_tower'
+  | 'billboard'
   | 'tree_deciduous'
   | 'tree_pine'
   | 'tree_palm'
@@ -179,10 +261,11 @@ export interface EnvProp {
   z: number;
   rotation: number; // radians
   scale: number; // 0.6..2.5
-  width?: number; // building/grass width (m)
+  width?: number; // building/grass/billboard width (m)
   depth?: number; // building/grass depth (m)
-  height?: number; // building height (m)
+  height?: number; // building/billboard height (m)
   color?: string;
+  text?: string; // billboard text
 }
 
 export interface RiverPath {
@@ -262,6 +345,7 @@ export type VehicleClassId =
   | 'bus'
   | 'truck_su'
   | 'truck_semi'
+  | 'tractor'
   | 'bicycle'
   | 'emergency';
 
@@ -318,15 +402,33 @@ export interface SignalPlan {
   phases: SignalPhase[];
 }
 
+export type SignalPhasingMethod =
+  | 'two_phase'
+  | 'three_phase'
+  | 'four_phase_split'
+  | 'leading_left'
+  | 'lagging_left'
+  | 'exclusive_ped';
+
 export interface IntersectionNode {
   id: string;
   name: string;
+  siteId?: string;
+  siteTitle?: string;
   x: number; // world meters (+X east)
   z: number; // world meters (+Z south)
   controlType: ControlType;
   roundaboutRadius?: number; // inner central island radius (m)
   roundaboutLanes?: number; // 1 or 2 circulatory lanes
   signalPlan?: SignalPlan;
+  signalAnalysisMethod?: 'hcm' | 'webster' | 'akcelik';
+  phasingMethod?: SignalPhasingMethod;
+  unitTimeMin?: number; // volume unit time (default 60 min)
+  peakFlowPeriodMin?: number; // analysis period (default 30 min)
+  pedestrianCrossing?: PedestrianCrossingData;
+  gapAcceptance?: GapAcceptanceData;
+  movementSpeed?: MovementSpeedData;
+  movementIds?: Record<string, string>; // e.g. "roadId:L" => "W1"
   cornerRadius: number; // bell-mouth curb return radius (m)
   cornerStyle?: 'bell_mouth' | 'rounded' | 'square';
   tactileCurbs?: boolean;
@@ -334,6 +436,7 @@ export interface IntersectionNode {
   hasCentralIsland?: boolean;
   hasChannelIslands?: boolean;
   hasRefugeIslands?: boolean;
+  showConnectors?: boolean; // toggle visibility of intersection connectors
 }
 
 export interface RoadSegment {
@@ -379,10 +482,22 @@ export interface RoadSegment {
   stopLineOffsetFrom?: number; // extra setback (m) from intersection trim at fromNode
   stopLineOffsetTo?: number; // extra setback (m) from intersection trim at toNode
   sidewalksEnabled?: boolean; // concrete sidewalks outside kerb/bike lane
+  sidewalkSide?: SideOption; // none | left | right | both
   sidewalkWidth?: number; // meters per side (default 1.8)
+  sidewalkLengthM?: number; // editable length in meters (undefined = full road)
   bikeLaneEnabled?: boolean; // dedicated painted green bicycle lanes
+  bikeLaneSide?: SideOption; // none | left | right | both
   bikeLaneWidth?: number; // meters per side (default 1.5)
-  bikeLaneBothSides?: boolean; // default true
+  bikeLaneLengthM?: number; // editable length in meters (undefined = full road)
+  bikeLaneBothSides?: boolean; // legacy alias
+  curbSide?: SideOption; // kerb along left, right, both, or none
+  medianSide?: 'center' | 'left' | 'right';
+  oneWay?: 'none' | 'forward' | 'backward'; // one-way road option
+  capacityVph?: number; // optional manual road capacity (vph)
+  turnVolumesForward?: { left: number; through: number; right: number }; // explicit turning counts at toNode
+  turnVolumesBackward?: { left: number; through: number; right: number }; // explicit turning counts at fromNode
+  classVolumesForward?: Partial<Record<VehicleClassId, number>>; // demand by vehicle class (vph)
+  classVolumesBackward?: Partial<Record<VehicleClassId, number>>;
 }
 
 export interface TrafficIsland {
@@ -442,6 +557,8 @@ export interface TrafficNetwork {
   fleetSizeMultipliers?: Partial<Record<VehicleClassId, AgentSizeMultiplier>>;
   vehicleLengthVariance?: number; // 0..0.3 random per-vehicle length variance
   showStreetNames?: boolean; // toggle street name labels in 2D and 3D views
+  showConnectors?: boolean; // show intersection/road-join connectors (hide when running)
+  simPhases?: SimulationPhaseConfig; // Warm-up, Analysis (4x15m), Cool-down
   fourStep?: FourStepConfig;
 }
 
@@ -583,6 +700,10 @@ export interface SimulationSnapshot {
   conflicts?: ConflictPoint[];
   errors?: ModelValidationError[];
   laneLOS?: Record<string, LaneLOSResult>; // keyed by `${roadId}:${direction}:${laneIndex}`
+  simPhase?: SimPhaseMode; // current Warm-up / Analysis / Cool-down phase
+  simPhaseProgress?: number; // 0..1 progress inside active phase
+  simPhaseSlice?: number; // 1..4 inside Analysis peak window
+  simDemandScale?: number; // effective demand multiplier in current phase
 }
 
 export interface SelectionTarget {

@@ -13,6 +13,7 @@ export const VEHICLE_CLASS_LIST: VehicleClassId[] = [
   'bus',
   'truck_su',
   'truck_semi',
+  'tractor',
   'bicycle',
   'emergency',
 ];
@@ -69,8 +70,8 @@ export const VEHICLE_CLASSES: Record<VehicleClassId, VehicleClassSpec> = {
   },
   taxi: {
     id: 'taxi',
-    name: 'Taxi / Rideshare',
-    shortName: 'Taxi',
+    name: 'Combi / Taxi / Minibus',
+    shortName: 'Combi',
     length: 4.6,
     width: 1.86,
     height: 1.52,
@@ -163,6 +164,22 @@ export const VEHICLE_CLASSES: Record<VehicleClassId, VehicleClassSpec> = {
     classColor: '#7c2d12',
     paintPalette: ['#1e293b', '#991b1b', '#1d4ed8', '#3f6212', '#f8fafc', '#9a3412'],
   },
+  tractor: {
+    id: 'tractor',
+    name: 'Tractor / Agricultural',
+    shortName: 'Tractor',
+    length: 4.8,
+    width: 2.35,
+    height: 2.75,
+    maxSpeedKmh: 38,
+    maxAccel: 1.1,
+    comfortDecel: 2.6,
+    pce: 2.2,
+    isHeavy: true,
+    defaultMix: 1,
+    classColor: '#65a30d',
+    paintPalette: ['#15803d', '#ca8a04', '#dc2626', '#1d4ed8'],
+  },
   bicycle: {
     id: 'bicycle',
     name: 'Bicycle',
@@ -200,19 +217,19 @@ export const VEHICLE_CLASSES: Record<VehicleClassId, VehicleClassSpec> = {
 export const FLEET_MIX_PRESETS: Record<string, { label: string; mix: Record<VehicleClassId, number> }> = {
   urban: {
     label: 'Urban Commute',
-    mix: { car: 52, taxi: 9, motorcycle: 6, van: 10, bus: 5, truck_su: 6, truck_semi: 4, bicycle: 6, emergency: 2 },
+    mix: { car: 51, taxi: 9, motorcycle: 6, van: 10, bus: 5, truck_su: 6, truck_semi: 4, tractor: 1, bicycle: 6, emergency: 2 },
   },
   freight: {
     label: 'Freight Arterial',
-    mix: { car: 34, taxi: 4, motorcycle: 2, van: 16, bus: 3, truck_su: 18, truck_semi: 20, bicycle: 1, emergency: 2 },
+    mix: { car: 33, taxi: 4, motorcycle: 2, van: 16, bus: 3, truck_su: 18, truck_semi: 19, tractor: 2, bicycle: 1, emergency: 2 },
   },
   transit: {
     label: 'Transit Priority',
-    mix: { car: 30, taxi: 12, motorcycle: 4, van: 8, bus: 22, truck_su: 4, truck_semi: 2, bicycle: 15, emergency: 3 },
+    mix: { car: 29, taxi: 12, motorcycle: 4, van: 8, bus: 22, truck_su: 4, truck_semi: 2, tractor: 1, bicycle: 15, emergency: 3 },
   },
   mixed: {
     label: 'Mixed City',
-    mix: { car: 28, taxi: 14, motorcycle: 22, van: 9, bus: 8, truck_su: 5, truck_semi: 2, bicycle: 10, emergency: 2 },
+    mix: { car: 27, taxi: 14, motorcycle: 21, van: 9, bus: 8, truck_su: 5, truck_semi: 2, tractor: 2, bicycle: 10, emergency: 2 },
   },
 };
 
@@ -238,6 +255,52 @@ export const LOS_COLORS: Record<'A' | 'B' | 'C' | 'D' | 'E' | 'F', { bg: string;
 
 export function createDefaultFleetMix(): Record<VehicleClassId, number> {
   return { ...FLEET_MIX_PRESETS.urban.mix };
+}
+
+export const DEFAULT_SIM_PHASES = {
+  enabled: true,
+  warmupSec: 900, // 15 min pre-peak seeding (-900s .. 0s)
+  warmupFactor: 0.65, // 65% of peak volume
+  analysisSec: 3600, // 60 min peak window (0s .. 3600s) in four 15-min slices
+  sliceFactors: [0.92, 1.0, 1.08, 0.96] as [number, number, number, number],
+  cooldownSec: 900, // 15 min post-peak clearance (3600s .. 4500s)
+  cooldownFactor: 0.45,
+};
+
+export function createBlankNetwork(name = 'Untitled Project'): TrafficNetwork {
+  return {
+    id: `proj_${Date.now().toString(36)}`,
+    name,
+    description: 'Blank project — build roads and intersections first, then add volumes and traffic controls.',
+    handedness: 'LHD',
+    standard: 'SADC',
+    demandMultiplier: 1.0,
+    peakHourFactor: 0.92,
+    randomSeed: Math.floor(Math.random() * 9999) + 1,
+    colorMode: 'realistic',
+    fleetMix: createDefaultFleetMix(),
+    driverParams: { ...DEFAULT_DRIVER_PARAMS },
+    nodes: [],
+    roads: [],
+    islands: [],
+    assets: [],
+    envProps: [],
+    rivers: [],
+    showStreetNames: true,
+    showConnectors: true,
+    pedestriansEnabled: true,
+    pedestrianCount: 0,
+    animalsEnabled: false,
+    animalCount: 0,
+    simPhases: { ...DEFAULT_SIM_PHASES, sliceFactors: [...DEFAULT_SIM_PHASES.sliceFactors] as [number, number, number, number] },
+    mapBackground: {
+      provider: 'none',
+      opacity: 0.8,
+      originLat: -24.6541,
+      originLng: 25.9087, // Gaborone default
+      laneScaleFactor: 1.0,
+    },
+  };
 }
 
 export function createPresetFourWayArterial(): TrafficNetwork {

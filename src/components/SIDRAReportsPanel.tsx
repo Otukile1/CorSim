@@ -92,23 +92,23 @@ export const SIDRAReportsPanel: React.FC<SIDRAReportsPanelProps> = ({
       {/* Header + Export Actions */}
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h3 className="text-xs font-semibold text-slate-900">SIDRA Site Output Reports</h3>
-          <p className="text-[10px] text-slate-500">Overall LOS, displays, emissions &amp; timing</p>
+          <h3 className="text-xs font-semibold text-slate-900">Site Output Reports</h3>
+          <p className="text-[10px] text-slate-500">Reports &amp; graphical displays (PDF / CSV)</p>
         </div>
         <div className="flex gap-1">
           <button
             onClick={() => exportSIDRAReportCSV(report, network.name)}
             className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
-            title="Export all 10 site reports to CSV"
+            title="Download all Site Output Reports as CSV"
           >
             <FileSpreadsheet className="h-3 w-3" /> CSV
           </button>
           <button
-            onClick={() => exportSIDRAReportHTML(report, network.name)}
+            onClick={() => exportSIDRAReportHTML(report, network.name, 'pdf')}
             className="flex items-center gap-1 rounded border border-slate-900 bg-slate-900 px-2 py-1 text-[10px] font-medium text-white hover:bg-slate-800"
-            title="Export printable HTML/PDF engineering report"
+            title="Download Site Output Reports & Graphical Displays as PDF"
           >
-            <Printer className="h-3 w-3" /> Report
+            <Printer className="h-3 w-3" /> PDF
           </button>
         </div>
       </div>
