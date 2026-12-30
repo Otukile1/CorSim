@@ -1,6 +1,7 @@
 import { LOS_COLORS } from '../data/presets';
 import {
   computeBellMouthContour,
+  computeNodeConnectors,
   getLaneAllowedMovements,
   getLaneArrowCode,
   getLaneLateralOffset,
@@ -8,10 +9,12 @@ import {
   getRoadSliceSamples,
   LaneArrowCode,
   RoadGeometry,
+  roadLaneLat,
   roadLaneToWorld,
   sampleRoadAt,
 } from './geometry';
 import { getRoadLaneLayout } from './world';
+import { BUILDING_META, getPropContourLocal, getPropDimensions, getPropFenceLoop, isBuildingType } from './propShapes';
 import { drawMapBackground2D } from './mapTiles';
 import { getRoadBaseColorHex, getRoadPattern2D, getStandardLineColors } from './textures';
 import { TrafficSimulation } from './simulation';
@@ -19,6 +22,7 @@ import {
   AnimalState,
   ConflictPoint,
   EnvProp,
+  FenceStyle,
   IntersectionNode,
   ModelValidationError,
   PedestrianState,
@@ -58,6 +62,7 @@ export interface Render2DOptions {
   hoverNodeId: string | null;
   hoverErrorId?: string | null;
   roadDraftFromId: string | null;
+  roadDraftSplicePoints?: { x: number; z: number }[];
   pendingRoadName?: string;
   cursorWorld: { x: number; z: number } | null;
   activeTool: string;
@@ -186,9 +191,11 @@ export function render2DScene(
     }
   }
 
-  // 7. Medians (painted, raised, landscaped, TWLTL)
+  // 7. Medians (painted, raised, landscaped, TWLTL) with independent selection & resize handles
   for (const geom of geoms.values()) {
-    drawRoadMedian(ctx, geom, network.handedness, standard, px);
+    const isMedianSel = opts.selection?.kind === 'median' && opts.selection.id === geom.road.id;
+    const isRoadSel = opts.selection?.kind === 'road' && opts.selection.id === geom.road.id;
+    drawRoadMedian(ctx, geom, network.handedness, standard, px, isMedianSel, isRoadSel);
   }
 
   // 8. Automatic splitter islands (roundabouts & road flags)
@@ -297,6 +304,46 @@ export function render2DScene(
     ctx.stroke();
   }
 
+  // 14b. Selected roundabout / intersection radius resize handle
+  if (opts.selection?.kind === 'node') {
+    const selNode = network.nodes.find((n) => n.id === opts.selection!.id);
+    if (selNode && selNode.controlType !== 'external') {
+      const r =
+        selNode.controlType === 'roundabout'
+          ? selNode.roundaboutRadius ?? 11.5
+          : selNode.cornerRadius ?? 7.5;
+      const hr = Math.max(0.85, px * 4.5);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(37, 99, 235, 0.7)';
+      ctx.lineWidth = Math.max(0.25, px * 1.4);
+      ctx.setLineDash([1.6, 1.2]);
+      ctx.beginPath();
+      ctx.arc(selNode.x, selNode.z, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = Math.max(0.25, px * 1.6);
+      ctx.fillRect(selNode.x + r - hr * 0.65, selNode.z - hr * 0.65, hr * 1.3, hr * 1.3);
+      ctx.strokeRect(selNode.x + r - hr * 0.65, selNode.z - hr * 0.65, hr * 1.3, hr * 1.3);
+      // Rotation knob above intersection to rotate connected legs around node
+      const rotStem = r + Math.max(2.6, px * 14);
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = Math.max(0.2, px * 1.2);
+      ctx.beginPath();
+      ctx.moveTo(selNode.x, selNode.z - r);
+      ctx.lineTo(selNode.x, selNode.z - rotStem);
+      ctx.stroke();
+      ctx.fillStyle = '#2563eb';
+      ctx.beginPath();
+      ctx.arc(selNode.x, selNode.z - rotStem, hr * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   // 15. Road splice curve control handles (when road selected or Splice tool active)
   for (const geom of geoms.values()) {
     const showHandles =
@@ -341,24 +388,47 @@ export function render2DScene(
     }
   }
 
-  // 15b. Road Builder rubberband preview
+  // 15b. Road Builder multi-point spline rubberband preview
   if (opts.activeTool === 'road' && opts.roadDraftFromId && opts.cursorWorld) {
     const startNode = network.nodes.find((n) => n.id === opts.roadDraftFromId);
     if (startNode) {
+      const midPts = opts.roadDraftSplicePoints || [];
       ctx.save();
       ctx.strokeStyle = '#2563eb';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = Math.max(2.6, px * 3.2);
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
       ctx.moveTo(startNode.x, startNode.z);
+      for (const mp of midPts) {
+        ctx.lineTo(mp.x, mp.z);
+      }
       ctx.lineTo(opts.cursorWorld.x, opts.cursorWorld.z);
       ctx.stroke();
       ctx.setLineDash([]);
-      const dist = Math.hypot(opts.cursorWorld.x - startNode.x, opts.cursorWorld.z - startNode.z);
+
+      // Draw placed splice point markers
+      for (let i = 0; i < midPts.length; i++) {
+        ctx.fillStyle = '#0ea5e9';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(0.25, px * 1.4);
+        ctx.beginPath();
+        ctx.arc(midPts[i].x, midPts[i].z, Math.max(1.1, px * 4.5), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Compute total draft length across all segments
+      let dist = 0;
+      let prev = { x: startNode.x, z: startNode.z };
+      for (const mp of midPts) {
+        dist += Math.hypot(mp.x - prev.x, mp.z - prev.z);
+        prev = mp;
+      }
+      dist += Math.hypot(opts.cursorWorld.x - prev.x, opts.cursorWorld.z - prev.z);
       const draftLabel = opts.pendingRoadName?.trim()
-        ? `${opts.pendingRoadName.trim()} · ${Math.round(dist)} m`
-        : `${Math.round(dist)} m`;
-      drawPillTag(ctx, (startNode.x + opts.cursorWorld.x) / 2, (startNode.z + opts.cursorWorld.z) / 2 - 4, draftLabel, '#1e293b', '#ffffff', cam.zoom);
+        ? `${opts.pendingRoadName.trim()} · ${Math.round(dist)} m${midPts.length ? ` · ${midPts.length} pts` : ''}`
+        : `${Math.round(dist)} m${midPts.length ? ` · ${midPts.length} pts` : ''}`;
+      drawPillTag(ctx, (prev.x + opts.cursorWorld.x) / 2, (prev.z + opts.cursorWorld.z) / 2 - 4, draftLabel, '#1e293b', '#ffffff', cam.zoom);
       ctx.restore();
     }
   }
@@ -692,8 +762,8 @@ function drawSiteDisplayOverlay2D(
         color = '#1e293b';
       }
 
-      const innerLat = sideSign * dSign * (medianHalf + entry.innerEdge + 0.08);
-      const outerLat = sideSign * dSign * (medianHalf + entry.outerEdge - 0.08);
+      const innerLat = roadLaneLat(geom, dir, entry.innerEdge + 0.08);
+      const outerLat = roadLaneLat(geom, dir, entry.outerEdge - 0.08);
 
       ctx.fillStyle = color;
       ctx.globalAlpha = res.isClosed ? 0.65 : mode === 'movement' || mode === 'movement_flows' ? 0.45 : 0.90;
@@ -737,13 +807,13 @@ function drawSiteDisplayBadges2D(
   ctx.save();
   for (const dir of ['forward', 'backward'] as const) {
     const layout = getRoadLaneLayout(road, dir);
-    const dSign = dir === 'forward' ? 1 : -1;
+    if (layout.entries.length === 0) continue;
     const approach = getApproachForRoadDir(snapshot, geom, dir);
     const appVol = approach?.volumeVph ?? (dir === 'forward' ? road.volumeForward : road.volumeBackward);
     const demVol = approach?.demandVph ?? (dir === 'forward' ? road.volumeForward : road.volumeBackward);
 
     if (mode === 'approach' || mode === 'demand_arrival') {
-      const midLat = sideSign * dSign * (medianHalf + layout.totalWidth * 0.5);
+      const midLat = roadLaneLat(geom, dir, layout.totalWidth * 0.5);
       const bx = mp.x + mp.rx * midLat;
       const bz = mp.z + mp.rz * midLat;
       const text =
@@ -778,7 +848,7 @@ function drawSiteDisplayBadges2D(
       if (!res) continue;
       const laneFlow = Math.round((appVol * laneWeights[i]) / wSum);
       const utilPct = Math.round((laneFlow / maxFlow) * 100);
-      const centerLat = sideSign * dSign * (medianHalf + (entry.innerEdge + entry.outerEdge) * 0.5);
+      const centerLat = roadLaneLat(geom, dir, (entry.innerEdge + entry.outerEdge) * 0.5);
       const bx = mp.x + mp.rx * centerLat;
       const bz = mp.z + mp.rz * centerLat;
 
@@ -829,8 +899,10 @@ function drawMovementDisplays2D(
       const sumSplit = Math.max(1, split.left + split.through + split.right);
       const dEdge = isFwd ? geom.length - geom.trimTo - 2.5 : geom.trimFrom + 2.5;
       const sp = sampleRoadAt(geom, dEdge);
-      const dirSign = isFwd ? 1 : -1;
-      const midLat = geom.sideSign * dirSign * (geom.medianHalf + (isFwd ? geom.forwardWidth : geom.backwardWidth) * 0.5);
+      const activeDir = isFwd ? 'forward' : 'backward';
+      const activeW = isFwd ? geom.forwardWidth : geom.backwardWidth;
+      if (activeW <= 0) continue;
+      const midLat = roadLaneLat(geom, activeDir, activeW * 0.5);
       const ax = sp.x + sp.rx * midLat;
       const az = sp.z + sp.rz * midLat;
       const inHeading = sp.heading + (isFwd ? 0 : Math.PI);
@@ -1107,16 +1179,17 @@ function drawRoadMarkings(
   if (endD <= startD) return;
   const palette = getStandardLineColors(standard);
 
+  const isOneWaySingle = road.lanesForward === 0 || road.lanesBackward === 0;
   ctx.save();
   for (const dir of ['forward', 'backward'] as const) {
     const layout = getRoadLaneLayout(road, dir);
-    const dSign = dir === 'forward' ? 1 : -1;
+    if (layout.entries.length === 0) continue;
 
     // Individual lane control tints (bus / bike / hov / closed / turn_bay) & storage length pockets
     for (const entry of layout.entries) {
       const ctrl = entry.config.control ?? 'open';
-      const innerLat = sideSign * dSign * (medianHalf + entry.innerEdge);
-      const outerLat = sideSign * dSign * (medianHalf + entry.outerEdge);
+      const innerLat = roadLaneLat(geom, dir, entry.innerEdge);
+      const outerLat = roadLaneLat(geom, dir, entry.outerEdge);
       const centerLat = (innerLat + outerLat) * 0.5;
       const laneW = entry.width;
 
@@ -1199,11 +1272,15 @@ function drawRoadMarkings(
       }
     }
 
-    const outerLat = sideSign * dSign * (medianHalf + layout.totalWidth);
+    const outerLat = roadLaneLat(geom, dir, layout.totalWidth);
     ctx.strokeStyle = palette.edgeLine;
     ctx.globalAlpha = standard === 'SADC' ? 0.9 : 0.72;
     ctx.lineWidth = Math.max(0.22, px * 1.15);
     strokeRoadCurveLine(ctx, geom, startD, endD, outerLat);
+    if (isOneWaySingle) {
+      const innerEdgeLat = roadLaneLat(geom, dir, 0);
+      strokeRoadCurveLine(ctx, geom, startD, endD, innerEdgeLat);
+    }
     ctx.globalAlpha = 1;
 
     ctx.strokeStyle = palette.laneDivider;
@@ -1211,17 +1288,57 @@ function drawRoadMarkings(
     ctx.lineWidth = Math.max(0.14, px * 0.9);
     ctx.setLineDash([3.0, 4.2]);
     for (let l = 1; l < layout.entries.length; l++) {
-      const lat = sideSign * dSign * (medianHalf + layout.entries[l].innerEdge);
+      const lat = roadLaneLat(geom, dir, layout.entries[l].innerEdge);
       strokeRoadCurveLine(ctx, geom, startD, endD, lat);
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
+
+    // Mid-road direction arrow on single-direction one-way roads so flow direction is always clear
+    if (showArrows && isOneWaySingle && geom.usableLength > 8) {
+      const midPt = sampleRoadAt(geom, (startD + endD) * 0.5);
+      drawTurnArrow(ctx, midPt.x, midPt.z, midPt.heading + (dir === 'backward' ? Math.PI : 0), 'T');
+    }
+  }
+
+  // Snapped outer-edge slip lane rendering
+  if (road.slipLaneSide && road.slipLaneSide !== 'none' && endD - startD > 10) {
+    const slipLen = Math.min(endD - startD - 2, road.slipLaneLengthM ?? 22);
+    const slipW = 3.2;
+    const sides: (1 | -1)[] = road.slipLaneSide === 'both' ? [-1, 1] : [road.slipLaneSide === 'right' ? 1 : -1];
+    for (const s of sides) {
+      const innerEdge = s * (geom.halfWidthTotal + 0.1);
+      const outerEdge = s * (geom.halfWidthTotal + 0.1 + slipW);
+      const sStart = Math.max(startD, endD - slipLen);
+      const slice = getRoadSliceSamples(geom, sStart, endD, geom.isCurved ? 3 : 20);
+      if (slice.length >= 2) {
+        ctx.fillStyle = '#475569';
+        ctx.beginPath();
+        ctx.moveTo(slice[0].x + slice[0].rx * innerEdge, slice[0].z + slice[0].rz * innerEdge);
+        for (let i = 1; i < slice.length; i++) {
+          ctx.lineTo(slice[i].x + slice[i].rx * outerEdge, slice[i].z + slice[i].rz * outerEdge);
+        }
+        ctx.lineTo(slice[slice.length - 1].x + slice[slice.length - 1].rx * (outerEdge + s * 1.4), slice[slice.length - 1].z + slice[slice.length - 1].rz * (outerEdge + s * 1.4));
+        for (let i = slice.length - 1; i >= 0; i--) {
+          ctx.lineTo(slice[i].x + slice[i].rx * innerEdge, slice[i].z + slice[i].rz * innerEdge);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+        ctx.lineWidth = Math.max(0.18, px * 1.1);
+        ctx.setLineDash([1.6, 1.4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
   }
 
   const drawEndControls = (end: 'from' | 'to') => {
     const node = end === 'from' ? fromNode : toNode;
     if (node.controlType === 'external') return;
     const inboundDir: 'forward' | 'backward' = end === 'to' ? 'forward' : 'backward';
+    const layout = getRoadLaneLayout(road, inboundDir);
+    if (layout.entries.length === 0) return;
     const dPos = end === 'to' ? endD : startD;
     const hasCW = end === 'to' ? road.hasCrosswalkTo : road.hasCrosswalkFrom;
     const outSign = end === 'to' ? 1 : -1;
@@ -1239,17 +1356,20 @@ function drawRoadMarkings(
       }
     }
 
-    const layout = getRoadLaneLayout(road, inboundDir);
     const inLanes = layout.entries.length;
-    const dSign = inboundDir === 'forward' ? 1 : -1;
-    const latA = sideSign * dSign * medianHalf;
-    const latB = sideSign * dSign * (medianHalf + layout.totalWidth);
+    const latA = roadLaneLat(geom, inboundDir, 0);
+    const latB = roadLaneLat(geom, inboundDir, layout.totalWidth);
     const stopSetback = Math.max(0, end === 'to' ? (road.stopLineOffsetTo ?? 0) : (road.stopLineOffsetFrom ?? 0));
     const barPt = sampleRoadAt(geom, dPos - outSign * (0.35 + stopSetback));
-    if (node.controlType === 'roundabout' || node.controlType === 'yield') {
-      ctx.strokeStyle = palette.stopLine;
+    const legPri = node.legPriorities?.[road.id];
+    if (node.controlType === 'roundabout' || node.controlType === 'yield' || legPri === 'yield') {
+      ctx.strokeStyle = legPri === 'major' || legPri === 'free' ? 'rgba(255,255,255,0.35)' : palette.stopLine;
       ctx.lineWidth = 0.45;
       ctx.setLineDash([0.8, 0.8]);
+    } else if (legPri === 'major' || legPri === 'free') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 0.3;
+      ctx.setLineDash([1.2, 1.2]);
     } else {
       ctx.strokeStyle = isRoadSelected ? '#38bdf8' : palette.stopLine;
       ctx.lineWidth = isRoadSelected ? 0.8 : 0.65;
@@ -1356,83 +1476,185 @@ function drawRoadMedian(
   handedness: 'RHD' | 'LHD',
   standard: RoadStandard,
   px: number,
+  isMedianSelected = false,
+  isRoadSelected = false,
 ): void {
   const { road, trimFrom, trimTo, length, medianHalf } = geom;
   const palette = getStandardLineColors(standard);
-  if (road.medianType === 'none') {
-    ctx.strokeStyle = standard === 'SADC' ? palette.noOvertakeCenter : handedness === 'RHD' ? '#f59e0b' : 'rgba(255,255,255,0.8)';
-    ctx.lineWidth = Math.max(0.22, px * 1.1);
-    strokeRoadCurveLine(ctx, geom, trimFrom, length - trimTo, 0);
-    return;
-  }
-
   const startD = trimFrom + 1.0;
   const endD = length - trimTo - 1.0;
-  if (endD <= startD) return;
-  ctx.save();
 
-  if (road.medianType === 'painted') {
-    ctx.strokeStyle = handedness === 'RHD' ? '#f59e0b' : '#f8fafc';
-    ctx.lineWidth = Math.max(0.2, px);
-    strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf * 0.55);
-    strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf * 0.55);
-  } else if (road.medianType === 'twltl') {
-    drawRoadRibbonFill(ctx, geom, startD, endD, medianHalf, 'rgba(255,255,255,0.08)');
-    ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = Math.max(0.16, px);
-    strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf);
-    strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf);
-    ctx.setLineDash([2.2, 2.2]);
-    strokeRoadCurveLine(ctx, geom, startD, endD, 0);
-    ctx.setLineDash([]);
-  } else if (road.medianType === 'raised') {
-    drawRoadRibbonFill(ctx, geom, startD, endD, medianHalf, '#cbd5e1');
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 0.2;
-    strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf);
-    strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf);
-  } else if (road.medianType === 'landscaped') {
-    drawRoadRibbonFill(ctx, geom, startD, endD, medianHalf, '#cbd5e1');
-    const inset = Math.min(0.4, medianHalf * 0.25);
-    const land = road.medianLandscaping ?? 'trees';
-    if (land !== 'none') {
-      drawRoadRibbonFill(ctx, geom, startD + 0.4, endD - 0.4, Math.max(0.2, medianHalf - inset), '#4d7c0f');
-    }
-    if (land === 'trees' || land === 'bushes' || land === 'mixed') {
-      const spacing = Math.max(8, land === 'bushes' ? medianHalf * 3.5 : medianHalf * 6);
-      const treeR = Math.min(1.6, Math.max(0.65, medianHalf * (land === 'bushes' ? 0.52 : 0.78)));
-      let idx = 0;
-      for (let d = startD + spacing * 0.5; d < endD - 4; d += spacing) {
-        const tp = sampleRoadAt(geom, d);
-        const isBush = land === 'bushes' || (land === 'mixed' && idx % 2 === 1);
-        const rr = isBush ? treeR * 0.7 : treeR;
-        ctx.fillStyle = isBush ? '#4d7c0f' : '#3f6212';
-        ctx.beginPath();
-        ctx.arc(tp.x, tp.z, rr, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#65a30d';
-        ctx.beginPath();
-        ctx.arc(tp.x - rr * 0.2, tp.z - rr * 0.2, rr * 0.65, 0, Math.PI * 2);
-        ctx.fill();
-        idx++;
+  if (road.medianType === 'none') {
+    ctx.strokeStyle = isMedianSelected
+      ? '#2563eb'
+      : standard === 'SADC'
+        ? palette.noOvertakeCenter
+        : handedness === 'RHD'
+          ? '#f59e0b'
+          : 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = isMedianSelected ? Math.max(0.45, px * 2.2) : Math.max(0.22, px * 1.1);
+    strokeRoadCurveLine(ctx, geom, trimFrom, length - trimTo, 0);
+  } else if (endD > startD) {
+    ctx.save();
+    if (road.medianType === 'painted') {
+      ctx.strokeStyle = handedness === 'RHD' ? '#f59e0b' : '#f8fafc';
+      ctx.lineWidth = Math.max(0.2, px);
+      strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf * 0.55);
+      strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf * 0.55);
+    } else if (road.medianType === 'twltl') {
+      drawRoadRibbonFill(ctx, geom, startD, endD, medianHalf, 'rgba(255,255,255,0.08)');
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = Math.max(0.16, px);
+      strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf);
+      strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf);
+      ctx.setLineDash([2.2, 2.2]);
+      strokeRoadCurveLine(ctx, geom, startD, endD, 0);
+      ctx.setLineDash([]);
+    } else if (road.medianType === 'raised') {
+      drawRoadRibbonFill(ctx, geom, startD, endD, medianHalf, '#cbd5e1');
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 0.2;
+      strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf);
+      strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf);
+    } else if (road.medianType === 'landscaped') {
+      drawRoadRibbonFill(ctx, geom, startD, endD, medianHalf, '#cbd5e1');
+      const inset = Math.min(0.4, medianHalf * 0.25);
+      const land = road.medianLandscaping ?? 'trees';
+      if (land !== 'none') {
+        drawRoadRibbonFill(ctx, geom, startD + 0.4, endD - 0.4, Math.max(0.2, medianHalf - inset), '#4d7c0f');
+      }
+      if (land === 'trees' || land === 'bushes' || land === 'mixed') {
+        const spacing = Math.max(8, land === 'bushes' ? medianHalf * 3.5 : medianHalf * 6);
+        const treeR = Math.min(1.6, Math.max(0.65, medianHalf * (land === 'bushes' ? 0.52 : 0.78)));
+        let idx = 0;
+        for (let d = startD + spacing * 0.5; d < endD - 4; d += spacing) {
+          const tp = sampleRoadAt(geom, d);
+          const isBush = land === 'bushes' || (land === 'mixed' && idx % 2 === 1);
+          const rr = isBush ? treeR * 0.7 : treeR;
+          ctx.fillStyle = isBush ? '#4d7c0f' : '#3f6212';
+          ctx.beginPath();
+          ctx.arc(tp.x, tp.z, rr, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#65a30d';
+          ctx.beginPath();
+          ctx.arc(tp.x - rr * 0.2, tp.z - rr * 0.2, rr * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+          idx++;
+        }
       }
     }
+    // Bullnose end rounding for raised / landscaped medians
+    if ((road.medianType === 'raised' || road.medianType === 'landscaped') && medianHalf >= 0.4) {
+      const bullR = Math.min(medianHalf, Math.max(0.35, road.medianEndRadius ?? medianHalf));
+      for (const d of [startD, endD]) {
+        const ep = sampleRoadAt(geom, d);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.beginPath();
+        ctx.arc(ep.x, ep.z, bullR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 0.16;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
-  // Bullnose end rounding for raised / landscaped medians
-  if ((road.medianType === 'raised' || road.medianType === 'landscaped') && medianHalf >= 0.4) {
-    const bullR = Math.min(medianHalf, Math.max(0.35, road.medianEndRadius ?? medianHalf));
-    for (const d of [startD, endD]) {
-      const ep = sampleRoadAt(geom, d);
-      ctx.fillStyle = '#cbd5e1';
+
+  // Highlight selected median & draw perpendicular width-resize handles
+  if ((isMedianSelected || isRoadSelected) && endD > startD) {
+    const mid = sampleRoadAt(geom, (startD + endD) * 0.5);
+    const hr = Math.max(0.75, px * 4.2);
+    ctx.save();
+    if (isMedianSelected) {
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = Math.max(0.35, px * 2.0);
+      strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf);
+      strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf);
+    }
+    // Median width drag handles (available when median is selected OR road with median is selected)
+    if (isMedianSelected || road.medianType !== 'none') {
+      const handleOff = Math.max(0.55, medianHalf);
+      for (const sgn of [-1, 1]) {
+        const hx = mid.x + mid.rx * handleOff * sgn;
+        const hz = mid.z + mid.rz * handleOff * sgn;
+        ctx.fillStyle = isMedianSelected ? '#2563eb' : '#ffffff';
+        ctx.strokeStyle = isMedianSelected ? '#ffffff' : '#2563eb';
+        ctx.lineWidth = Math.max(0.22, px * 1.4);
+        ctx.fillRect(hx - hr * 0.55, hz - hr * 0.55, hr * 1.1, hr * 1.1);
+        ctx.strokeRect(hx - hr * 0.55, hz - hr * 0.55, hr * 1.1, hr * 1.1);
+      }
+    }
+    // Outer road width handles (lane width, bike lane, sidewalk) when road is selected
+    if (isRoadSelected) {
+      const outer = geom.halfWidthTotal;
+      const bikeW = road.bikeLaneEnabled ? Math.max(0.8, road.bikeLaneWidth ?? 1.5) : 0;
+      const swW = road.sidewalksEnabled ? Math.max(1.0, road.sidewalkWidth ?? 1.8) : 0;
+      for (const sgn of [-1, 1]) {
+        // Carriageway outer edge (cyan diamond)
+        const cx = mid.x + mid.rx * outer * sgn;
+        const cz = mid.z + mid.rz * outer * sgn;
+        ctx.fillStyle = '#0ea5e9';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(0.2, px * 1.3);
+        ctx.beginPath();
+        ctx.moveTo(cx, cz - hr * 0.72);
+        ctx.lineTo(cx + hr * 0.72, cz);
+        ctx.lineTo(cx, cz + hr * 0.72);
+        ctx.lineTo(cx - hr * 0.72, cz);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Bike lane outer edge handle (emerald square)
+        if (bikeW > 0) {
+          const bkSide = road.bikeLaneSide ?? 'both';
+          const showBike = bkSide === 'both' || (bkSide === 'right' && sgn === 1) || (bkSide === 'left' && sgn === -1);
+          if (showBike) {
+            const bDist = outer + bikeW;
+            const bx = mid.x + mid.rx * bDist * sgn;
+            const bz = mid.z + mid.rz * bDist * sgn;
+            ctx.fillStyle = '#10b981';
+            ctx.fillRect(bx - hr * 0.48, bz - hr * 0.48, hr * 0.96, hr * 0.96);
+            ctx.strokeRect(bx - hr * 0.48, bz - hr * 0.48, hr * 0.96, hr * 0.96);
+          }
+        }
+
+        // Sidewalk outer edge handle (slate square)
+        if (swW > 0) {
+          const swSide = road.sidewalkSide ?? 'both';
+          const showSw = swSide === 'both' || (swSide === 'right' && sgn === 1) || (swSide === 'left' && sgn === -1);
+          if (showSw) {
+            const sDist = outer + (bikeW > 0 ? bikeW : 0) + swW;
+            const sx = mid.x + mid.rx * sDist * sgn;
+            const sz = mid.z + mid.rz * sDist * sgn;
+            ctx.fillStyle = '#475569';
+            ctx.fillRect(sx - hr * 0.48, sz - hr * 0.48, hr * 0.96, hr * 0.96);
+            ctx.strokeRect(sx - hr * 0.48, sz - hr * 0.48, hr * 0.96, hr * 0.96);
+          }
+        }
+      }
+      // Road rotation knob extending past outer edge on +1 normal
+      const stemBase = outer + bikeW + swW;
+      const stemTip = stemBase + Math.max(3.2, px * 15);
+      const bx0 = mid.x + mid.rx * stemBase;
+      const bz0 = mid.z + mid.rz * stemBase;
+      const rx1 = mid.x + mid.rx * stemTip;
+      const rz1 = mid.z + mid.rz * stemTip;
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = Math.max(0.2, px * 1.2);
       ctx.beginPath();
-      ctx.arc(ep.x, ep.z, bullR, 0, Math.PI * 2);
+      ctx.moveTo(bx0, bz0);
+      ctx.lineTo(rx1, rz1);
+      ctx.stroke();
+      ctx.fillStyle = '#2563eb';
+      ctx.beginPath();
+      ctx.arc(rx1, rz1, hr * 0.62, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 0.16;
+      ctx.strokeStyle = '#ffffff';
       ctx.stroke();
     }
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function drawAutoSplitter(ctx: CanvasRenderingContext2D, geom: RoadGeometry, end: 'from' | 'to'): void {
@@ -1550,6 +1772,29 @@ function drawTrafficIsland(
     ctx.arc(-hl + 0.8, 0, 0.28, 0, Math.PI * 2);
     ctx.arc(hl - 0.8, 0, 0.28, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  // Interactive length / width / rotation handles when selected
+  if (isSelected) {
+    const hr = Math.max(0.75, px * 4.2);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = Math.max(0.22, px * 1.4);
+    for (const [hx, hz] of [[-hl, 0], [hl, 0], [0, -hw], [0, hw]]) {
+      ctx.fillRect(hx - hr * 0.6, hz - hr * 0.6, hr * 1.2, hr * 1.2);
+      ctx.strokeRect(hx - hr * 0.6, hz - hr * 0.6, hr * 1.2, hr * 1.2);
+    }
+    // Rotation knob
+    ctx.beginPath();
+    ctx.moveTo(hl, 0);
+    ctx.lineTo(hl + 2.2, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#2563eb';
+    ctx.beginPath();
+    ctx.arc(hl + 2.2, 0, hr * 0.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -1840,32 +2085,55 @@ function drawControlIndicators(
       ctx.strokeStyle = fill;
       ctx.lineWidth = 0.55;
       const inLayout = getRoadLaneLayout(geom.road, inDir);
-      const dSignS = inDir === 'forward' ? 1 : -1;
-      const lA = geom.sideSign * dSignS * geom.medianHalf;
-      const lB = geom.sideSign * dSignS * (geom.medianHalf + inLayout.totalWidth);
-      ctx.beginPath();
-      ctx.moveTo(spSig.x + spSig.rx * lA, spSig.z + spSig.rz * lA);
-      ctx.lineTo(spSig.x + spSig.rx * lB, spSig.z + spSig.rz * lB);
-      ctx.stroke();
-      ctx.restore();
-    } else if (node.controlType === 'awsc' || (node.controlType === 'twsc' && node.majorRoadId !== geom.road.id)) {
-      // SADC / MUTCD octagonal STOP marker at moved stop line
-      ctx.save();
-      ctx.translate(sxSig, szSig);
-      ctx.fillStyle = '#dc2626';
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = Math.max(0.2, px);
-      ctx.beginPath();
-      for (let i = 0; i < 8; i++) {
-        const a = (i * Math.PI) / 4 + Math.PI / 8;
-        const r = 1.45;
-        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      if (inLayout.entries.length > 0) {
+        const lA = roadLaneLat(geom, inDir, 0);
+        const lB = roadLaneLat(geom, inDir, inLayout.totalWidth);
+        ctx.beginPath();
+        ctx.moveTo(spSig.x + spSig.rx * lA, spSig.z + spSig.rz * lA);
+        ctx.lineTo(spSig.x + spSig.rx * lB, spSig.z + spSig.rz * lB);
+        ctx.stroke();
       }
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
       ctx.restore();
+    } else {
+      const explicitPri = node.legPriorities?.[geom.road.id];
+      const showStop =
+        explicitPri === 'stop' ||
+        (!explicitPri && (node.controlType === 'awsc' || (node.controlType === 'twsc' && node.majorRoadId !== geom.road.id)));
+      const showYield =
+        explicitPri === 'yield' ||
+        (!explicitPri && node.controlType === 'yield' && node.majorRoadId !== geom.road.id);
+      if (showStop) {
+        ctx.save();
+        ctx.translate(sxSig, szSig);
+        ctx.fillStyle = '#dc2626';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(0.2, px);
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const a = (i * Math.PI) / 4 + Math.PI / 8;
+          const r = 1.45;
+          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else if (showYield) {
+        ctx.save();
+        ctx.translate(sxSig, szSig);
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = Math.max(0.32, px * 1.4);
+        ctx.beginPath();
+        ctx.moveTo(-1.45, -1.05);
+        ctx.lineTo(1.45, -1.05);
+        ctx.lineTo(0, 1.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 }
@@ -1952,6 +2220,54 @@ function drawRiver2D(
   trace();
   ctx.stroke();
   ctx.setLineDash([]);
+
+  if (isSelected) {
+    const hr = Math.max(0.85, px * 4.4);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = Math.max(0.24, px * 1.5);
+    for (const pt of river.points) {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.z, hr * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    // Width resize handle perpendicular to middle segment
+    const midIdx = Math.max(0, Math.floor((river.points.length - 1) * 0.5));
+    const a = river.points[midIdx];
+    const b = river.points[midIdx + 1];
+    const mx = (a.x + b.x) * 0.5;
+    const mz = (a.z + b.z) * 0.5;
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const wx = mx + nx * (river.width * 0.5);
+    const wz = mz + nz * (river.width * 0.5);
+    ctx.fillStyle = '#0ea5e9';
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillRect(wx - hr * 0.6, wz - hr * 0.6, hr * 1.2, hr * 1.2);
+    ctx.strokeRect(wx - hr * 0.6, wz - hr * 0.6, hr * 1.2, hr * 1.2);
+    // Rotation knob opposite width handle
+    const rotDist = river.width * 0.5 + Math.max(3.2, px * 14);
+    const rx0 = mx - nx * (river.width * 0.5);
+    const rz0 = mz - nz * (river.width * 0.5);
+    const rx1 = mx - nx * rotDist;
+    const rz1 = mz - nz * rotDist;
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = Math.max(0.2, px * 1.2);
+    ctx.beginPath();
+    ctx.moveTo(rx0, rz0);
+    ctx.lineTo(rx1, rz1);
+    ctx.stroke();
+    ctx.fillStyle = '#2563eb';
+    ctx.beginPath();
+    ctx.arc(rx1, rz1, hr * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -2088,6 +2404,117 @@ function drawLightGlyph2D(
   ctx.restore();
 }
 
+const billboardImageCache2D = new Map<string, HTMLImageElement>();
+
+function getBillboardImg2D(dataUrl: string): HTMLImageElement {
+  let img = billboardImageCache2D.get(dataUrl);
+  if (!img) {
+    img = new Image();
+    img.src = dataUrl;
+    billboardImageCache2D.set(dataUrl, img);
+  }
+  return img;
+}
+
+function traceContour2D(ctx: CanvasRenderingContext2D, pts: { x: number; z: number }[]): void {
+  if (pts.length < 3) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].z);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].z);
+  ctx.closePath();
+}
+
+function drawFenceLoop2D(
+  ctx: CanvasRenderingContext2D,
+  pts: { x: number; z: number }[],
+  style: FenceStyle,
+  closed: boolean,
+  px: number,
+  color?: string,
+): void {
+  if (pts.length < 2) return;
+  ctx.save();
+  const baseColor =
+    color ||
+    (style === 'brick' ? '#9a3412' : style === 'timber' ? '#854d0e' : style === 'palisade' ? '#1e293b' : '#475569');
+  ctx.strokeStyle = baseColor;
+  ctx.lineWidth = Math.max(style === 'brick' ? 0.42 : 0.24, px * 1.6);
+  if (style === 'chain_link' || style === 'wire') ctx.setLineDash([0.9, 0.7]);
+  else if (style === 'palisade') ctx.setLineDash([0.5, 0.35]);
+  else ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].z);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].z);
+  if (closed) ctx.closePath();
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = baseColor;
+  for (const pt of pts) {
+    ctx.fillRect(pt.x - 0.24, pt.z - 0.24, 0.48, 0.48);
+  }
+  ctx.restore();
+}
+
+function drawResizeHandles2D(
+  ctx: CanvasRenderingContext2D,
+  prop: EnvProp,
+  px: number,
+): void {
+  const hr = Math.max(0.75, px * 4.2);
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = Math.max(0.22, px * 1.4);
+
+  if (prop.shape === 'polygon' && prop.points && prop.points.length >= 3) {
+    const sc = prop.scale || 1;
+    let minZ = Infinity;
+    for (const pt of prop.points) {
+      if (pt.z * sc < minZ) minZ = pt.z * sc;
+      ctx.beginPath();
+      ctx.arc(pt.x * sc, pt.z * sc, hr * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    const rotZ = minZ - Math.max(2.6, px * 14);
+    ctx.beginPath();
+    ctx.moveTo(0, minZ);
+    ctx.lineTo(0, rotZ);
+    ctx.stroke();
+    ctx.fillStyle = '#2563eb';
+    ctx.beginPath();
+    ctx.arc(0, rotZ, hr * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    return;
+  }
+
+  const dims = getPropDimensions(prop);
+  const hw = dims.width * 0.5;
+  const hd = dims.depth * 0.5;
+  const handles = [
+    [-hw, -hd], [0, -hd], [hw, -hd],
+    [hw, 0], [hw, hd], [0, hd],
+    [-hw, hd], [-hw, 0],
+  ];
+  for (const [hx, hz] of handles) {
+    ctx.fillRect(hx - hr * 0.65, hz - hr * 0.65, hr * 1.3, hr * 1.3);
+    ctx.strokeRect(hx - hr * 0.65, hz - hr * 0.65, hr * 1.3, hr * 1.3);
+  }
+  // Rotation knob above top edge
+  const rotZ = -hd - Math.max(2.6, px * 14);
+  ctx.beginPath();
+  ctx.moveTo(0, -hd);
+  ctx.lineTo(0, rotZ);
+  ctx.stroke();
+  ctx.fillStyle = '#2563eb';
+  ctx.beginPath();
+  ctx.arc(0, rotZ, hr * 0.62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+}
+
 function drawEnvProp2D(
   ctx: CanvasRenderingContext2D,
   prop: EnvProp,
@@ -2098,51 +2525,107 @@ function drawEnvProp2D(
   ctx.translate(prop.x, prop.z);
   ctx.rotate(prop.rotation);
 
+  const fenceLoop = getPropFenceLoop(prop);
+
   if (prop.type === 'grass_patch') {
-    const w = (prop.width ?? 18) * prop.scale;
-    const d = (prop.depth ?? 14) * prop.scale;
-    ctx.fillStyle = '#a3c987';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, w * 0.5, d * 0.5, 0, 0, Math.PI * 2);
+    const pts = getPropContourLocal(prop, 0);
+    traceContour2D(ctx, pts);
+    ctx.fillStyle = prop.color || '#86efac';
+    ctx.globalAlpha = 0.72;
     ctx.fill();
+    ctx.globalAlpha = 1;
     if (isSelected) {
       ctx.strokeStyle = '#2563eb';
       ctx.lineWidth = Math.max(0.35, px * 1.8);
       ctx.stroke();
+      drawResizeHandles2D(ctx, prop, px);
     }
+    if (fenceLoop) drawFenceLoop2D(ctx, fenceLoop, prop.fence!.style, true, px, prop.fence!.color);
     ctx.restore();
     return;
   }
 
-  if (prop.type.startsWith('building')) {
-    const w = (prop.width ?? 12) * prop.scale;
-    const d = (prop.depth ?? 10) * prop.scale;
+  if (isBuildingType(prop.type)) {
+    const meta = BUILDING_META[prop.type]!;
+    const pts = getPropContourLocal(prop, 0);
+    const dims = getPropDimensions(prop);
+    ctx.save();
+    ctx.translate(1.2, 1.4);
+    traceContour2D(ctx, pts);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
-    ctx.fillRect(-w * 0.5 + 1.4, -d * 0.5 + 1.6, w, d);
-    ctx.fillStyle = prop.color || '#cbd5e1';
-    ctx.fillRect(-w * 0.5, -d * 0.5, w, d);
-    ctx.strokeStyle = isSelected ? '#2563eb' : '#64748b';
-    ctx.lineWidth = isSelected ? Math.max(0.5, px * 2.2) : Math.max(0.18, px);
-    ctx.strokeRect(-w * 0.5, -d * 0.5, w, d);
-    // Roof parapet detail
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
-    ctx.fillRect(-w * 0.36, -d * 0.36, w * 0.72, d * 0.72);
+    ctx.fill();
+    ctx.restore();
+
+    traceContour2D(ctx, pts);
+    ctx.fillStyle = prop.color || meta.color;
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? '#2563eb' : meta.roofColor;
+    ctx.lineWidth = isSelected ? Math.max(0.5, px * 2.2) : Math.max(0.24, px * 1.2);
+    ctx.stroke();
+
+    // Architectural roof/plan cues
+    if (prop.type === 'filling_station') {
+      ctx.fillStyle = meta.roofColor;
+      ctx.fillRect(-dims.width * 0.42, -dims.depth * 0.18, dims.width * 0.62, dims.depth * 0.56);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${Math.max(1.2, Math.min(2.2, dims.width * 0.1))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('FUEL', -dims.width * 0.11, dims.depth * 0.1);
+    } else if (prop.type === 'hospital' || prop.type === 'clinic') {
+      ctx.fillStyle = prop.type === 'hospital' ? '#dc2626' : '#16a34a';
+      ctx.fillRect(-1.8, -0.55, 3.6, 1.1);
+      ctx.fillRect(-0.55, -1.8, 1.1, 3.6);
+    } else if (prop.type.startsWith('house_')) {
+      ctx.strokeStyle = meta.roofColor;
+      ctx.lineWidth = Math.max(0.2, px);
+      ctx.beginPath();
+      ctx.moveTo(-dims.width * 0.35, 0);
+      ctx.lineTo(dims.width * 0.35, 0);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+      ctx.fillRect(-dims.width * 0.32, -dims.depth * 0.32, dims.width * 0.64, dims.depth * 0.64);
+    }
+
+    if (dims.width > 9) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.font = `700 ${Math.max(1.0, Math.min(1.8, dims.width * 0.09))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(meta.label.replace(/\s*\(.*/, ''), 0, dims.depth * 0.34);
+    }
+
+    if (fenceLoop) drawFenceLoop2D(ctx, fenceLoop, prop.fence!.style, true, px, prop.fence!.color);
+    if (isSelected) drawResizeHandles2D(ctx, prop, px);
     ctx.restore();
     return;
   }
 
   if (prop.type === 'billboard') {
-    const w = (prop.width ?? 8) * prop.scale;
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(-w * 0.5, -0.55, w, 1.1);
+    const dims = getPropDimensions(prop);
+    const w = dims.width;
+    const h = Math.max(1.4, dims.depth);
+    ctx.fillStyle = prop.color || '#0f172a';
+    ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
+    if (prop.imageDataUrl) {
+      const img = getBillboardImg2D(prop.imageDataUrl);
+      if (img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, -w * 0.5, -h * 0.5, w, h);
+      }
+    }
     ctx.strokeStyle = isSelected ? '#2563eb' : '#f8fafc';
-    ctx.lineWidth = Math.max(0.18, px);
-    ctx.strokeRect(-w * 0.5, -0.55, w, 1.1);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 0.95px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(prop.text || 'AD', 0, 0.04);
+    ctx.lineWidth = isSelected ? Math.max(0.35, px * 1.8) : Math.max(0.18, px);
+    ctx.strokeRect(-w * 0.5, -h * 0.5, w, h);
+    if (prop.text) {
+      ctx.fillStyle = prop.textColor || '#f8fafc';
+      ctx.font = `700 ${Math.max(0.85, Math.min(1.4, h * 0.65))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(prop.text, 0, 0.04);
+    }
+    if (fenceLoop) drawFenceLoop2D(ctx, fenceLoop, prop.fence!.style, true, px, prop.fence!.color);
+    if (isSelected) drawResizeHandles2D(ctx, prop, px);
     ctx.restore();
     return;
   }
@@ -2187,6 +2670,25 @@ function drawEnvProp2D(
     ctx.beginPath();
     ctx.arc(0, 0, r + 0.6, 0, Math.PI * 2);
     ctx.stroke();
+    // Scale handle for trees & bushes
+    const hr = Math.max(0.7, px * 4.0);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = Math.max(0.22, px * 1.4);
+    ctx.fillRect(r + 0.6 - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
+    ctx.strokeRect(r + 0.6 - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
+    // Rotation knob for trees & bushes
+    const rotZ = -(r + Math.max(2.4, px * 12));
+    ctx.beginPath();
+    ctx.moveTo(0, -(r + 0.6));
+    ctx.lineTo(0, rotZ);
+    ctx.stroke();
+    ctx.fillStyle = '#2563eb';
+    ctx.beginPath();
+    ctx.arc(0, rotZ, hr * 0.58, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -2204,18 +2706,77 @@ function drawStreetAsset2D(
   ctx.rotate(asset.rotation);
 
   if (isSelected) {
+    const isLinear =
+      asset.type === 'guardrail' ||
+      asset.type === 'fence' ||
+      asset.type === 'bus_stop' ||
+      asset.type === 'parking_bay';
     ctx.strokeStyle = '#2563eb';
-    ctx.lineWidth = Math.max(0.35, px * 2);
-    const selR =
-      asset.type === 'guardrail' || asset.type === 'bus_stop' || asset.type === 'parking_bay'
-        ? (asset.length ?? 12) * 0.5 + 0.8
-        : 2.1;
-    ctx.beginPath();
-    ctx.arc(0, 0, selR, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.lineWidth = Math.max(0.32, px * 1.8);
+    if (isLinear) {
+      const len = asset.length ?? (asset.type === 'fence' ? 16 : asset.type === 'bus_stop' ? 16 : 12);
+      const wid = asset.type === 'bus_stop' || asset.type === 'parking_bay' ? asset.width ?? 3.4 : 1.4;
+      const hl = len * 0.5;
+      const hw = wid * 0.5;
+      const hr = Math.max(0.7, px * 4.0);
+      ctx.setLineDash([1.2, 0.9]);
+      ctx.strokeRect(-hl - 0.35, -hw - 0.35, len + 0.7, wid + 0.7);
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#ffffff';
+      ctx.lineWidth = Math.max(0.22, px * 1.4);
+      // Endpoint length handles
+      for (const hx of [-hl, hl]) {
+        ctx.fillRect(hx - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
+        ctx.strokeRect(hx - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
+      }
+      // Width handles for bus stops & parking bays
+      if (asset.type === 'bus_stop' || asset.type === 'parking_bay') {
+        for (const hz of [-hw, hw]) {
+          ctx.fillRect(-hr * 0.55, hz - hr * 0.55, hr * 1.1, hr * 1.1);
+          ctx.strokeRect(-hr * 0.55, hz - hr * 0.55, hr * 1.1, hr * 1.1);
+        }
+      }
+      // Rotation knob extending past +X endpoint
+      const rotX = hl + Math.max(2.4, px * 13);
+      ctx.beginPath();
+      ctx.moveTo(hl, 0);
+      ctx.lineTo(rotX, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#2563eb';
+      ctx.beginPath();
+      ctx.arc(rotX, 0, hr * 0.58, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    } else {
+      const hr = Math.max(0.7, px * 4.0);
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.1, 0, Math.PI * 2);
+      ctx.stroke();
+      // Rotation knob for point street assets (signs, lights, benches, shelters, drains, signals)
+      const rotX = 2.1 + Math.max(1.8, px * 11);
+      ctx.beginPath();
+      ctx.moveTo(2.1, 0);
+      ctx.lineTo(rotX, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#2563eb';
+      ctx.beginPath();
+      ctx.arc(rotX, 0, hr * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
   }
 
   switch (asset.type) {
+    case 'fence': {
+      const len = Math.max(2, asset.length ?? 16);
+      const pts = asset.points && asset.points.length >= 2
+        ? asset.points
+        : [{ x: -len * 0.5, z: 0 }, { x: len * 0.5, z: 0 }];
+      drawFenceLoop2D(ctx, pts, asset.fenceStyle ?? 'palisade', false, px);
+      break;
+    }
     case 'signal_mast':
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(-0.4, -0.4, 0.8, 5.2);
@@ -2465,34 +3026,61 @@ function drawStreetAsset2D(
 
 function drawConnectors2D(ctx: CanvasRenderingContext2D, sim: TrafficSimulation, px: number): void {
   ctx.save();
-  ctx.strokeStyle = 'rgba(14, 165, 233, 0.58)';
-  ctx.lineWidth = Math.max(0.22, px * 1.4);
-  ctx.setLineDash([0.9, 0.8]);
+  const lw = Math.max(0.22, px * 1.4);
+  const dotR = Math.max(0.45, px * 2.3);
   for (const node of sim.network.nodes) {
     if (node.controlType === 'external' || node.showConnectors === false) continue;
-    const legs = Array.from(sim.geoms.values()).filter(
-      (g) => g.fromNode.id === node.id || g.toNode.id === node.id,
-    );
-    if (legs.length < 2) continue;
-    const ends = legs.map((g) => {
-      const isTo = g.toNode.id === node.id;
-      const sp = sampleRoadAt(g, isTo ? g.length - g.trimTo : g.trimFrom);
-      return { x: sp.x, z: sp.z, roadId: g.road.id };
-    });
-    for (let i = 0; i < ends.length; i++) {
-      for (let j = i + 1; j < ends.length; j++) {
-        ctx.beginPath();
-        ctx.moveTo(ends[i].x, ends[i].z);
-        ctx.quadraticCurveTo(node.x, node.z, ends[j].x, ends[j].z);
-        ctx.stroke();
-      }
+    const connectors = computeNodeConnectors(node, sim.geoms, sim.network.handedness);
+    if (connectors.length === 0) continue;
+
+    for (const c of connectors) {
+      const col =
+        c.turn === 'T'
+          ? 'rgba(14, 165, 233, 0.72)'
+          : c.turn === 'L'
+            ? 'rgba(16, 185, 129, 0.68)'
+            : 'rgba(245, 158, 11, 0.68)';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = lw;
+      ctx.setLineDash([1.1, 0.9]);
+      ctx.beginPath();
+      ctx.moveTo(c.p0.x, c.p0.z);
+      ctx.bezierCurveTo(c.p1.x, c.p1.z, c.p2.x, c.p2.z, c.p3.x, c.p3.z);
+      ctx.stroke();
+
+      // Exact midpoint directional chevron
+      const t = 0.5;
+      const mt = 1 - t;
+      const mx = mt * mt * mt * c.p0.x + 3 * mt * mt * t * c.p1.x + 3 * mt * t * t * c.p2.x + t * t * t * c.p3.x;
+      const mz = mt * mt * mt * c.p0.z + 3 * mt * mt * t * c.p1.z + 3 * mt * t * t * c.p2.z + t * t * t * c.p3.z;
+      const tx = 3 * mt * mt * (c.p1.x - c.p0.x) + 6 * mt * t * (c.p2.x - c.p1.x) + 3 * t * t * (c.p3.x - c.p2.x);
+      const tz = 3 * mt * mt * (c.p1.z - c.p0.z) + 6 * mt * t * (c.p2.z - c.p1.z) + 3 * t * t * (c.p3.z - c.p2.z);
+      const ang = Math.atan2(tz, tx);
+      ctx.setLineDash([]);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(mx + Math.cos(ang) * (dotR * 1.4), mz + Math.sin(ang) * (dotR * 1.4));
+      ctx.lineTo(mx + Math.cos(ang + 2.4) * dotR, mz + Math.sin(ang + 2.4) * dotR);
+      ctx.lineTo(mx + Math.cos(ang - 2.4) * dotR, mz + Math.sin(ang - 2.4) * dotR);
+      ctx.closePath();
+      ctx.fill();
+
+      // Snapped start (stopline) & end (lane mouth) anchor dots
+      ctx.beginPath();
+      ctx.arc(c.p0.x, c.p0.z, dotR * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(0.12, px * 0.7);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(c.p3.x, c.p3.z, dotR * 0.75, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(0.16, px * 0.95);
+      ctx.stroke();
     }
-    ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(14, 165, 233, 0.85)';
-    ctx.beginPath();
-    ctx.arc(node.x, node.z, Math.max(0.7, px * 3), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.setLineDash([0.9, 0.8]);
   }
   ctx.setLineDash([]);
   ctx.restore();
@@ -2521,12 +3109,12 @@ function drawStreetNames2D(
       flip = true;
     }
 
-    // Offset onto verge/shoulder when SIDRA lane overlays are active so labels don't collide
+    // Offset onto verge/shoulder when Site Display overlays are active so labels don't collide, plus user drag offset
     const sideShift = hideVehicles
       ? (flip ? -1 : 1) * (geom.halfWidthTotal + 3.2)
       : 0;
-    const lx = sp.x + sp.rx * sideShift;
-    const lz = sp.z + sp.rz * sideShift;
+    const lx = sp.x + sp.rx * sideShift + (geom.road.nameOffsetX ?? 0);
+    const lz = sp.z + sp.rz * sideShift + (geom.road.nameOffsetZ ?? 0);
 
     // Keep text readable across zoom levels without ballooning
     const fontSize = Math.max(1.5, Math.min(3.4, 11.5 / Math.max(1.2, zoom)));

@@ -38,13 +38,15 @@ import { Viewport2D } from './components/Viewport2D';
 import { Viewport3D } from './components/Viewport3D';
 import { LeftToolPallets } from './components/LeftToolPallets';
 import { GlobeLocationPicker } from './components/GlobeLocationPicker';
+import { CrossSectionModal } from './components/CrossSectionModal';
+import { BUILDING_META, isBuildingType } from './engine/propShapes';
 import {
   cloneNetwork,
   createBlankNetwork,
   LOS_COLORS,
   NETWORK_PRESETS,
 } from './data/presets';
-import { buildRoadGeometryMap, insertSplicePointOrdered } from './engine/geometry';
+import { buildRoadGeometryMap, insertSplicePointOrdered, snapBusStopToRoad } from './engine/geometry';
 import { optimizeSignalPlanWebster } from './engine/hcm';
 import { detectAndSplitCrossings } from './engine/analysis';
 import { downloadKML, downloadKMZ } from './engine/kmlExport';
@@ -125,6 +127,8 @@ export default function App() {
   const [selections, setSelections] = useState<SelectionTarget[]>([]);
   const [globePickerOpen, setGlobePickerOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [crossSectionRoadId, setCrossSectionRoadId] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [activePlaceable, setActivePlaceable] = useState<PlaceableKind>({
     category: 'asset',
     type: 'light_solar',
@@ -291,14 +295,27 @@ export default function App() {
           setNetwork((prev) => {
             const nodeIds = new Set(targets.filter((t) => t.kind === 'node').map((t) => t.id));
             const roadIds = new Set(targets.filter((t) => t.kind === 'road').map((t) => t.id));
+            const medianRoadIds = new Set(targets.filter((t) => t.kind === 'median').map((t) => t.id));
             const islandIds = new Set(targets.filter((t) => t.kind === 'island').map((t) => t.id));
             const assetIds = new Set(targets.filter((t) => t.kind === 'asset').map((t) => t.id));
             const propIds = new Set(targets.filter((t) => t.kind === 'prop').map((t) => t.id));
             const riverIds = new Set(targets.filter((t) => t.kind === 'river').map((t) => t.id));
+            const nextRoads = prev.roads
+              .filter(
+                (r) => !roadIds.has(r.id) && !nodeIds.has(r.fromNodeId) && !nodeIds.has(r.toNodeId),
+              )
+              .map((r) =>
+                medianRoadIds.has(r.id) ? { ...r, medianType: 'none' as const, medianWidth: 0 } : r,
+              );
+            const usedNodes = new Set<string>();
+            for (const r of nextRoads) {
+              usedNodes.add(r.fromNodeId);
+              usedNodes.add(r.toNodeId);
+            }
             return {
               ...prev,
-              nodes: prev.nodes.filter((n) => !nodeIds.has(n.id)),
-              roads: prev.roads.filter((r) => !roadIds.has(r.id) && !nodeIds.has(r.fromNodeId) && !nodeIds.has(r.toNodeId)),
+              nodes: prev.nodes.filter((n) => !nodeIds.has(n.id) && usedNodes.has(n.id)),
+              roads: nextRoads,
               islands: prev.islands.filter((i) => !islandIds.has(i.id)),
               assets: (prev.assets || []).filter((a) => !assetIds.has(a.id)),
               envProps: (prev.envProps || []).filter((p) => !propIds.has(p.id)),
@@ -499,45 +516,120 @@ export default function App() {
     }));
   }, []);
 
-  const handleConnectRoad = useCallback((fromNodeId: string, toNodeId: string, customName?: string) => {
-    setNetwork((prev) => {
-      const exists = prev.roads.some(
-        (r) =>
-          (r.fromNodeId === fromNodeId && r.toNodeId === toNodeId) ||
-          (r.fromNodeId === toNodeId && r.toNodeId === fromNodeId),
-      );
-      if (exists) return prev;
-      const newRoad: RoadSegment = {
-        id: `r_${Date.now().toString(36)}`,
-        name: customName?.trim() || `New Rd ${prev.roads.length + 1}`,
-        fromNodeId,
-        toNodeId,
-        lanesForward: 2,
-        lanesBackward: 2,
-        laneWidth: 3.3,
-        speedLimitKmh: 50,
-        shoulderWidth: 1.2,
-        medianType: 'raised',
-        medianWidth: 1.8,
-        volumeForward: 0,
-        volumeBackward: 0,
-        turnSplitForward: { left: 20, through: 60, right: 20 },
-        turnSplitBackward: { left: 20, through: 60, right: 20 },
-        hasCrosswalkFrom: false,
-        hasCrosswalkTo: true,
-        hasSplitterFrom: false,
-        hasSplitterTo: false,
-        leftTurnPocketFrom: false,
-        leftTurnPocketTo: false,
-        gradePercent: 0,
-      };
-      const nextNet: TrafficNetwork = { ...prev, roads: [...prev.roads, newRoad] };
-      if (prev.autoIntersect !== false) {
-        return detectAndSplitCrossings(nextNet).network;
-      }
-      return nextNet;
-    });
-  }, []);
+  const handleConnectRoad = useCallback(
+    (
+      fromNodeId: string,
+      toNodeId: string,
+      customName?: string,
+      splicePoints?: { x: number; z: number }[],
+    ) => {
+      setNetwork((prev) => {
+        const exists = prev.roads.some(
+          (r) =>
+            (r.fromNodeId === fromNodeId && r.toNodeId === toNodeId) ||
+            (r.fromNodeId === toNodeId && r.toNodeId === fromNodeId),
+        );
+        if (exists) return prev;
+        const newRoad: RoadSegment = {
+          id: `r_${Date.now().toString(36)}`,
+          name: customName?.trim() || `New Rd ${prev.roads.length + 1}`,
+          fromNodeId,
+          toNodeId,
+          lanesForward: 1,
+          lanesBackward: 0,
+          oneWay: 'forward',
+          laneWidth: 3.5,
+          speedLimitKmh: 50,
+          shoulderWidth: 0.6,
+          medianType: 'none',
+          medianWidth: 0,
+          sidewalksEnabled: false,
+          sidewalkSide: 'none',
+          bikeLaneEnabled: false,
+          bikeLaneSide: 'none',
+          volumeForward: 0,
+          volumeBackward: 0,
+          turnSplitForward: { left: 20, through: 60, right: 20 },
+          turnSplitBackward: { left: 20, through: 60, right: 20 },
+          hasCrosswalkFrom: false,
+          hasCrosswalkTo: false,
+          hasSplitterFrom: false,
+          hasSplitterTo: false,
+          leftTurnPocketFrom: false,
+          leftTurnPocketTo: false,
+          gradePercent: 0,
+          splicePoints: splicePoints && splicePoints.length > 0 ? splicePoints : undefined,
+        };
+        const nextNet: TrafficNetwork = { ...prev, roads: [...prev.roads, newRoad] };
+        if (prev.autoIntersect !== false) {
+          return detectAndSplitCrossings(nextNet).network;
+        }
+        return nextNet;
+      });
+    },
+    [],
+  );
+
+  const handleAddSlipLane = useCallback(
+    (roadId?: string) => {
+      const targetId =
+        roadId ?? (selection?.kind === 'road' ? selection.id : network.roads[0]?.id);
+      if (!targetId) return;
+      setNetwork((prev) => {
+        const road = prev.roads.find((r) => r.id === targetId);
+        if (!road) return prev;
+        const side: 'left' | 'right' = prev.handedness === 'LHD' ? 'left' : 'right';
+        const slipLen = road.slipLaneLengthM ?? 22;
+        const geoms = buildRoadGeometryMap(prev);
+        const geom = geoms.get(targetId);
+        const updatedRoads = prev.roads.map((r) =>
+          r.id === targetId
+            ? { ...r, slipLaneSide: side, slipLaneLengthM: slipLen }
+            : r,
+        );
+        // Auto-create a modifiable triangular channelization island between through lane and slip lane
+        let nextIslands = prev.islands;
+        const islandId = `isl_slip_${targetId}`;
+        if (geom && !prev.islands.some((i) => i.id === islandId)) {
+          const toNode = prev.nodes.find((n) => n.id === road.toNodeId);
+          const fromNode = prev.nodes.find((n) => n.id === road.fromNodeId);
+          if (toNode && fromNode) {
+            const dx = toNode.x - fromNode.x;
+            const dz = toNode.z - fromNode.z;
+            const len = Math.hypot(dx, dz) || 1;
+            const ux = dx / len;
+            const uz = dz / len;
+            // Normal pointing to the right of forward travel
+            const rx = -uz;
+            const rz = ux;
+            const sign = side === 'right' ? 1 : -1;
+            const backDist = Math.min(len * 0.45, geom.trimTo + 7.5);
+            const latDist = geom.halfWidthTotal + 0.95;
+            nextIslands = [
+              ...prev.islands,
+              {
+                id: islandId,
+                name: `${road.name} Slip Island`,
+                type: 'channelization',
+                shape: 'triangle',
+                x: toNode.x - ux * backDist + rx * sign * latDist,
+                z: toNode.z - uz * backDist + rz * sign * latDist,
+                length: 6.2,
+                width: 2.8,
+                rotation: Math.atan2(uz, ux),
+                cornerRadius: 0.9,
+                surface: 'landscaped',
+                hasBollards: true,
+                hasTrees: false,
+              },
+            ];
+          }
+        }
+        return { ...prev, roads: updatedRoads, islands: nextIslands };
+      });
+    },
+    [network.roads, selection, setNetwork],
+  );
 
   const handleMoveStopLine = useCallback((roadId: string, end: 'from' | 'to', setback: number) => {
     setNetwork((prev) => ({
@@ -713,24 +805,47 @@ export default function App() {
             }
           }
         }
+        let placeX = x;
+        let placeZ = z;
+        let placeRot = 0;
+        if (type === 'bus_stop') {
+          const geoms = buildRoadGeometryMap(network);
+          const snap = snapBusStopToRoad(x, z, geoms, 3.4, 16, 24);
+          if (snap.snapped) {
+            placeX = snap.x;
+            placeZ = snap.z;
+            placeRot = snap.rotation;
+            roadId = snap.roadId;
+          }
+        }
         const asset: StreetAsset = {
           id: `ast_${stamp}`,
           type,
-          x,
-          z,
-          rotation: 0,
-          length: type === 'guardrail' ? 12 : type === 'bus_stop' ? 16 : undefined,
+          x: placeX,
+          z: placeZ,
+          rotation: placeRot,
+          length:
+            type === 'fence'
+              ? 16
+              : type === 'guardrail'
+                ? 12
+                : type === 'bus_stop'
+                  ? 16
+                  : undefined,
+          fenceStyle: type === 'fence' ? 'palisade' : undefined,
           width: type === 'bus_stop' ? 3.4 : undefined,
           waitingCount: type === 'bus_stop' ? 3 : undefined,
           mergedWithRoad: type === 'bus_stop' ? true : undefined,
           height:
-            type === 'signal_mast'
-              ? 6.6
-              : type === 'light_pedestrian'
-                ? 3.8
-                : type.startsWith('light_')
-                  ? 7.2
-                  : undefined,
+            type === 'fence'
+              ? 2.0
+              : type === 'signal_mast'
+                ? 6.6
+                : type === 'light_pedestrian'
+                  ? 3.8
+                  : type.startsWith('light_')
+                    ? 7.2
+                    : undefined,
           nodeId,
           roadId,
         };
@@ -738,6 +853,7 @@ export default function App() {
         setSelection({ kind: 'asset', id: asset.id });
       } else {
         const type = activePlaceable.type;
+        const meta = isBuildingType(type) ? BUILDING_META[type] : undefined;
         const prop: EnvProp = {
           id: `prp_${stamp}`,
           type,
@@ -745,33 +861,23 @@ export default function App() {
           z,
           rotation: 0,
           scale: 1,
-          width: type === 'grass_patch' ? 28 : type.startsWith('building_') ? 16 : type === 'billboard' ? 8 : undefined,
-          depth: type === 'grass_patch' ? 22 : type.startsWith('building_') ? 14 : undefined,
-          height:
-            type === 'building_tower'
-              ? 34
-              : type === 'building_mid'
-                ? 16
-                : type === 'building_low'
-                  ? 7.5
-                  : type === 'billboard'
-                    ? 6.5
-                    : undefined,
+          shape: type === 'grass_patch' ? 'oval' : meta?.defaultShape,
+          width:
+            meta?.width ??
+            (type === 'grass_patch' ? 28 : type === 'billboard' ? 9 : undefined),
+          depth:
+            meta?.depth ??
+            (type === 'grass_patch' ? 22 : type === 'billboard' ? 2.0 : undefined),
+          height: meta?.height ?? (type === 'billboard' ? 6.8 : undefined),
           text: type === 'billboard' ? 'DRIVE SAFE' : undefined,
-          color:
-            type === 'building_tower'
-              ? '#94a3b8'
-              : type === 'building_mid'
-                ? '#cbd5e1'
-                : type === 'building_low'
-                  ? '#e2e8f0'
-                  : undefined,
+          textColor: type === 'billboard' ? '#ffffff' : undefined,
+          color: meta?.color ?? (type === 'billboard' ? '#0f172a' : undefined),
         };
         setNetwork((prev) => ({ ...prev, envProps: [...(prev.envProps || []), prop] }));
         setSelection({ kind: 'prop', id: prop.id });
       }
     },
-    [activePlaceable, network.nodes, network.roads],
+    [activePlaceable, network],
   );
 
   const handleAddRiverPoint = useCallback((x: number, z: number) => {
@@ -856,6 +962,97 @@ export default function App() {
     }));
   }, []);
 
+  const handleRotateNode = useCallback(
+    (
+      nodeId: string,
+      deltaRad: number,
+      origPositions?: {
+        nodes: Record<string, { x: number; z: number }>;
+        splices: Record<string, { x: number; z: number }[]>;
+      },
+    ) => {
+      const c = Math.cos(deltaRad);
+      const s = Math.sin(deltaRad);
+      setNetwork((prev) => {
+        const pivot = prev.nodes.find((n) => n.id === nodeId);
+        if (!pivot) return prev;
+        const px = pivot.x;
+        const pz = pivot.z;
+        const rotPt = (pt: { x: number; z: number }) => ({
+          x: Math.round((px + (pt.x - px) * c - (pt.z - pz) * s) * 2) / 2,
+          z: Math.round((pz + (pt.x - px) * s + (pt.z - pz) * c) * 2) / 2,
+        });
+        const touchingIds = new Set(
+          prev.roads
+            .filter((r) => r.fromNodeId === nodeId || r.toNodeId === nodeId)
+            .map((r) => (r.fromNodeId === nodeId ? r.toNodeId : r.fromNodeId)),
+        );
+        return {
+          ...prev,
+          nodes: prev.nodes.map((n) => {
+            if (!touchingIds.has(n.id)) return n;
+            const src = origPositions?.nodes[n.id] ?? { x: n.x, z: n.z };
+            return { ...n, ...rotPt(src) };
+          }),
+          roads: prev.roads.map((r) => {
+            if (r.fromNodeId !== nodeId && r.toNodeId !== nodeId) return r;
+            const srcPts = origPositions?.splices[r.id] ?? r.splicePoints;
+            if (!srcPts || srcPts.length === 0) return r;
+            return { ...r, splicePoints: srcPts.map(rotPt) };
+          }),
+        };
+      });
+    },
+    [],
+  );
+
+  const handleRotateRoad = useCallback(
+    (
+      roadId: string,
+      deltaRad: number,
+      origPositions?: {
+        cx: number;
+        cz: number;
+        from: { x: number; z: number };
+        to: { x: number; z: number };
+        splices: { x: number; z: number }[];
+      },
+    ) => {
+      const c = Math.cos(deltaRad);
+      const s = Math.sin(deltaRad);
+      setNetwork((prev) => {
+        const road = prev.roads.find((r) => r.id === roadId);
+        if (!road) return prev;
+        const fn = prev.nodes.find((n) => n.id === road.fromNodeId);
+        const tn = prev.nodes.find((n) => n.id === road.toNodeId);
+        if (!fn || !tn) return prev;
+        const cx = origPositions?.cx ?? (fn.x + tn.x) * 0.5;
+        const cz = origPositions?.cz ?? (fn.z + tn.z) * 0.5;
+        const srcFrom = origPositions?.from ?? { x: fn.x, z: fn.z };
+        const srcTo = origPositions?.to ?? { x: tn.x, z: tn.z };
+        const srcSplices = origPositions?.splices ?? (road.splicePoints || []);
+        const rotPt = (pt: { x: number; z: number }) => ({
+          x: Math.round((cx + (pt.x - cx) * c - (pt.z - cz) * s) * 2) / 2,
+          z: Math.round((cz + (pt.x - cx) * s + (pt.z - cz) * c) * 2) / 2,
+        });
+        return {
+          ...prev,
+          nodes: prev.nodes.map((n) => {
+            if (n.id === road.fromNodeId) return { ...n, ...rotPt(srcFrom) };
+            if (n.id === road.toNodeId) return { ...n, ...rotPt(srcTo) };
+            return n;
+          }),
+          roads: prev.roads.map((r) =>
+            r.id === roadId && srcSplices.length > 0
+              ? { ...r, splicePoints: srcSplices.map(rotPt) }
+              : r,
+          ),
+        };
+      });
+    },
+    [],
+  );
+
   const handleDeleteTarget = useCallback((target: SelectionTarget) => {
     setNetwork((prev) => {
       if (target.kind === 'island') {
@@ -870,16 +1067,41 @@ export default function App() {
       if (target.kind === 'river') {
         return { ...prev, rivers: (prev.rivers || []).filter((r) => r.id !== target.id) };
       }
-      if (target.kind === 'road') {
-        return { ...prev, roads: prev.roads.filter((r) => r.id !== target.id) };
-      }
-      if (target.kind === 'node') {
+      if (target.kind === 'median') {
         return {
           ...prev,
-          nodes: prev.nodes.filter((n) => n.id !== target.id),
-          roads: prev.roads.filter(
-            (r) => r.fromNodeId !== target.id && r.toNodeId !== target.id,
+          roads: prev.roads.map((r) =>
+            r.id === target.id ? { ...r, medianType: 'none', medianWidth: 0 } : r,
           ),
+        };
+      }
+      if (target.kind === 'road') {
+        const nextRoads = prev.roads.filter((r) => r.id !== target.id);
+        const usedNodes = new Set<string>();
+        for (const r of nextRoads) {
+          usedNodes.add(r.fromNodeId);
+          usedNodes.add(r.toNodeId);
+        }
+        return {
+          ...prev,
+          roads: nextRoads,
+          nodes: prev.nodes.filter((n) => usedNodes.has(n.id)),
+          islands: prev.islands.filter((i) => i.id !== `isl_slip_${target.id}`),
+        };
+      }
+      if (target.kind === 'node') {
+        const nextRoads = prev.roads.filter(
+          (r) => r.fromNodeId !== target.id && r.toNodeId !== target.id,
+        );
+        const usedNodes = new Set<string>();
+        for (const r of nextRoads) {
+          usedNodes.add(r.fromNodeId);
+          usedNodes.add(r.toNodeId);
+        }
+        return {
+          ...prev,
+          nodes: prev.nodes.filter((n) => n.id !== target.id && usedNodes.has(n.id)),
+          roads: nextRoads,
         };
       }
       return prev;
@@ -894,14 +1116,27 @@ export default function App() {
     setNetwork((prev) => {
       const nodeIds = new Set(targets.filter((t) => t.kind === 'node').map((t) => t.id));
       const roadIds = new Set(targets.filter((t) => t.kind === 'road').map((t) => t.id));
+      const medianRoadIds = new Set(targets.filter((t) => t.kind === 'median').map((t) => t.id));
       const islandIds = new Set(targets.filter((t) => t.kind === 'island').map((t) => t.id));
       const assetIds = new Set(targets.filter((t) => t.kind === 'asset').map((t) => t.id));
       const propIds = new Set(targets.filter((t) => t.kind === 'prop').map((t) => t.id));
       const riverIds = new Set(targets.filter((t) => t.kind === 'river').map((t) => t.id));
+      const nextRoads = prev.roads
+        .filter(
+          (r) => !roadIds.has(r.id) && !nodeIds.has(r.fromNodeId) && !nodeIds.has(r.toNodeId),
+        )
+        .map((r) =>
+          medianRoadIds.has(r.id) ? { ...r, medianType: 'none' as const, medianWidth: 0 } : r,
+        );
+      const usedNodes = new Set<string>();
+      for (const r of nextRoads) {
+        usedNodes.add(r.fromNodeId);
+        usedNodes.add(r.toNodeId);
+      }
       return {
         ...prev,
-        nodes: prev.nodes.filter((n) => !nodeIds.has(n.id)),
-        roads: prev.roads.filter((r) => !roadIds.has(r.id) && !nodeIds.has(r.fromNodeId) && !nodeIds.has(r.toNodeId)),
+        nodes: prev.nodes.filter((n) => !nodeIds.has(n.id) && usedNodes.has(n.id)),
+        roads: nextRoads,
         islands: prev.islands.filter((i) => !islandIds.has(i.id)),
         assets: (prev.assets || []).filter((a) => !assetIds.has(a.id)),
         envProps: (prev.envProps || []).filter((p) => !propIds.has(p.id)),
@@ -959,6 +1194,27 @@ export default function App() {
     a.click();
     URL.revokeObjectURL(url);
     setProjectMenuOpen(false);
+  }, [network]);
+
+  const handleCloseProject = useCallback(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(network));
+      localStorage.setItem(`${STORAGE_KEY}_last_closed`, JSON.stringify(network));
+    } catch {
+      // ignore quota error
+    }
+    const blank = createBlankNetwork();
+    setNetworkState(blank);
+    setUndoStack([]);
+    setRedoStack([]);
+    simRef.current.updateNetwork(blank, false);
+    setSelection(null);
+    setSelections([]);
+    setCrossSectionRoadId(null);
+    setNetworkVersion((v) => v + 1);
+    setProjectMenuOpen(false);
+    setToastMsg('Project auto-saved and closed.');
+    window.setTimeout(() => setToastMsg(null), 2800);
   }, [network]);
 
   const handleUpdateSignalPlan = useCallback((nodeId: string, plan: SignalPlan) => {
@@ -1118,6 +1374,12 @@ export default function App() {
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
               >
                 <SaveAll className="h-3.5 w-3.5 text-slate-500" /> Save Project As...
+              </button>
+              <button
+                onClick={handleCloseProject}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-800 hover:bg-amber-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-amber-600" /> Close Project (Save &amp; Close)
               </button>
               <div className="my-1 border-t border-slate-100" />
               <div className="px-3 py-1 text-[9.5px] font-semibold uppercase text-slate-400">Load Sample</div>
@@ -1280,19 +1542,6 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => setNetwork((n) => ({ ...n, showConnectors: n.showConnectors === false }))}
-            className={`hidden items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors xl:flex ${
-              showConnectors
-                ? 'border-indigo-700 bg-indigo-600 text-white'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-            title="Show or Hide Intersection Connectors"
-          >
-            {showConnectors ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            <span>Conn</span>
-          </button>
-
-          <button
             onClick={() => {
               const nextMode: VehicleColorMode = network.colorMode === 'random' ? 'realistic' : 'random';
               setNetwork((n) => ({ ...n, colorMode: nextMode }));
@@ -1383,6 +1632,11 @@ export default function App() {
               if (target) handleAutoIslands(target);
             }}
             onAutoLandscape={handleAutoLandscape}
+            onAddSlipLane={() => handleAddSlipLane()}
+            onOpenCrossSection={() => {
+              const rid = selection?.kind === 'road' ? selection.id : network.roads[0]?.id;
+              if (rid) setCrossSectionRoadId(rid);
+            }}
           />
         )}
 
@@ -1402,6 +1656,11 @@ export default function App() {
               onMoveMultiple={handleMoveMultiple}
               onUpdateRoad={handleUpdateRoad}
               onUpdateNode={handleUpdateNode}
+              onUpdateIsland={handleUpdateIsland}
+              onUpdateAsset={handleUpdateAsset}
+              onUpdateRiver={handleUpdateRiver}
+              onRotateNode={handleRotateNode}
+              onRotateRoad={handleRotateRoad}
               onDeleteTarget={handleDeleteTarget}
               onDeleteMultiple={handleDeleteMultiple}
               onAddNode={handleAddNode}
@@ -1414,6 +1673,9 @@ export default function App() {
               onAddRiverPoint={handleAddRiverPoint}
               onMoveAsset={handleMoveAsset}
               onMoveProp={handleMoveProp}
+              onUpdateProp={handleUpdateProp}
+              onAddSlipLane={handleAddSlipLane}
+              onOpenCrossSection={(rid) => setCrossSectionRoadId(rid)}
               onMoveStopLine={handleMoveStopLine}
               onInsertSplicePoint={handleInsertSplicePoint}
               onMoveSplicePoint={handleMoveSplicePoint}
@@ -1456,6 +1718,11 @@ export default function App() {
                 onMoveMultiple={handleMoveMultiple}
                 onUpdateRoad={handleUpdateRoad}
                 onUpdateNode={handleUpdateNode}
+                onUpdateIsland={handleUpdateIsland}
+                onUpdateAsset={handleUpdateAsset}
+                onUpdateRiver={handleUpdateRiver}
+                onRotateNode={handleRotateNode}
+                onRotateRoad={handleRotateRoad}
                 onDeleteTarget={handleDeleteTarget}
                 onDeleteMultiple={handleDeleteMultiple}
                 onAddNode={handleAddNode}
@@ -1468,6 +1735,9 @@ export default function App() {
                 onAddRiverPoint={handleAddRiverPoint}
                 onMoveAsset={handleMoveAsset}
                 onMoveProp={handleMoveProp}
+                onUpdateProp={handleUpdateProp}
+                onAddSlipLane={handleAddSlipLane}
+                onOpenCrossSection={(rid) => setCrossSectionRoadId(rid)}
                 onMoveStopLine={handleMoveStopLine}
                 onInsertSplicePoint={handleInsertSplicePoint}
                 onMoveSplicePoint={handleMoveSplicePoint}
@@ -1663,6 +1933,8 @@ export default function App() {
             siteDisplayMode={siteDisplayMode}
             onChangeSiteDisplayMode={setSiteDisplayMode}
             onOpenGlobePicker={() => setGlobePickerOpen(true)}
+            onAddSlipLane={handleAddSlipLane}
+            onOpenCrossSection={(rid) => setCrossSectionRoadId(rid)}
           />
         )}
       </div>
@@ -1685,6 +1957,24 @@ export default function App() {
           setGlobePickerOpen(false);
         }}
       />
+
+      {crossSectionRoadId && (() => {
+        const road = network.roads.find((r) => r.id === crossSectionRoadId);
+        if (!road) return null;
+        return (
+          <CrossSectionModal
+            road={road}
+            network={network}
+            onClose={() => setCrossSectionRoadId(null)}
+          />
+        );
+      })()}
+
+      {toastMsg && (
+        <div className="fixed top-14 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-emerald-200 bg-emerald-950/95 px-4 py-2 text-xs font-medium text-emerald-100 shadow-xl">
+          {toastMsg}
+        </div>
+      )}
     </div>
   );
 }

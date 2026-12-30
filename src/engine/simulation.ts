@@ -271,7 +271,7 @@ export class TrafficSimulation {
   private seedInitialTraffic(): void {
     for (const geom of this.geoms.values()) {
       const { road, fromNode, toNode } = geom;
-      if (fromNode.controlType === 'external' && road.volumeForward > 0) {
+      if (fromNode.controlType === 'external' && road.volumeForward > 0 && road.lanesForward > 0) {
         const count = Math.min(4, Math.max(1, Math.round((road.volumeForward * this.network.demandMultiplier) / 340)));
         for (let i = 0; i < count; i++) {
           const lane = i % road.lanesForward;
@@ -279,7 +279,7 @@ export class TrafficSimulation {
           this.spawnVehicleOnRoad(geom, 'forward', lane, s, road.speedLimitKmh * 0.65 / 3.6);
         }
       }
-      if (toNode.controlType === 'external' && road.volumeBackward > 0) {
+      if (toNode.controlType === 'external' && road.volumeBackward > 0 && road.lanesBackward > 0) {
         const count = Math.min(4, Math.max(1, Math.round((road.volumeBackward * this.network.demandMultiplier) / 340)));
         for (let i = 0; i < count; i++) {
           const lane = i % road.lanesBackward;
@@ -448,6 +448,7 @@ export class TrafficSimulation {
     initialSpeed?: number,
   ): VehicleState | null {
     const lanes = direction === 'forward' ? geom.road.lanesForward : geom.road.lanesBackward;
+    if (lanes <= 0) return null;
     const classId = this.pickVehicleClass();
     const spec = VEHICLE_CLASSES[classId];
     let turnIntent = this.chooseTurnIntent(geom.road.id, direction);
@@ -1047,22 +1048,31 @@ export class TrafficSimulation {
             if (conflicting) mustStopAtBar = true;
           }
         } else if (nextNode.controlType === 'awsc') {
-          if (distToStop < 8.5) {
+          const explicitPri = nextNode.legPriorities?.[geom.road.id];
+          if (explicitPri === 'free' || explicitPri === 'major') {
+            // Free/major override skips mandatory stop
+          } else if (distToStop < 8.5) {
             const lastPass = this.awscLastPass.get(nextNode.id) ?? -10;
             const someoneInside = this.vehicles.some((o) => o.inIntersectionId === nextNode.id);
             if (someoneInside || this.simTime - lastPass < 1.65) {
               mustStopAtBar = true;
-            } else if (v.speed > 2.2 && distToStop > 2.5) {
+            } else if (explicitPri !== 'yield' && v.speed > 2.2 && distToStop > 2.5) {
               mustStopAtBar = true;
             } else {
               this.awscQueueTurn.set(nextNode.id, v.id);
             }
           }
         } else if (nextNode.controlType === 'twsc' || nextNode.controlType === 'yield') {
+          const explicitPri = nextNode.legPriorities?.[geom.road.id];
           const isMajor =
-            nextNode.majorRoadId === geom.road.id ||
-            (!nextNode.majorRoadId &&
-              (v.direction === 'forward' ? geom.road.lanesForward : geom.road.lanesBackward) >= 2);
+            explicitPri === 'major' ||
+            explicitPri === 'free' ||
+            (!explicitPri &&
+              (nextNode.majorRoadId === geom.road.id ||
+                (!nextNode.majorRoadId &&
+                  (v.direction === 'forward' ? geom.road.lanesForward : geom.road.lanesBackward) >= 2)));
+          const mustFullStop =
+            explicitPri === 'stop' || (!explicitPri && nextNode.controlType === 'twsc');
           if (!isMajor && distToStop < 10) {
             const conflict = this.vehicles.some(
               (o) =>
@@ -1071,7 +1081,7 @@ export class TrafficSimulation {
                   Math.hypot(o.x - nextNode.x, o.z - nextNode.z) < 26) &&
                 o.speed > 2.0,
             );
-            if (conflict || (nextNode.controlType === 'twsc' && v.speed > 2.0 && distToStop > 2.2)) {
+            if (conflict || (mustFullStop && v.speed > 2.0 && distToStop > 2.2)) {
               mustStopAtBar = true;
             }
           }

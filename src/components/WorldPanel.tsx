@@ -1,16 +1,10 @@
 import React from 'react';
 import {
-  Building2,
-  Droplets,
   Fence,
-  Lamp,
-  Landmark,
   Layers,
   PawPrint,
   PersonStanding,
   Plus,
-  Signpost,
-  Sun,
   Trash2,
   Trees,
   Waves,
@@ -20,13 +14,21 @@ import {
 import {
   EditorTool,
   EnvProp,
+  FenceStyle,
   PlaceableKind,
+  PropShape,
   RiverPath,
   SelectionTarget,
   SimulationSnapshot,
   StreetAsset,
   TrafficNetwork,
 } from '../types/traffic';
+import {
+  BUILDING_META,
+  getDefaultPolygonPoints,
+  isBuildingType,
+  isResizablePropType,
+} from '../engine/propShapes';
 
 interface WorldPanelProps {
   network: TrafficNetwork;
@@ -49,82 +51,12 @@ interface WorldPanelProps {
   onDeleteSelected: () => void;
 }
 
-const SIGNAL_AND_LIGHT_ITEMS: PlaceableKind[] = [
-  { category: 'asset', type: 'signal_mast', label: 'Signal Mast' },
-  { category: 'asset', type: 'signal_head', label: 'Signal Head' },
-  { category: 'asset', type: 'light_solar', label: 'Solar Light' },
-  { category: 'asset', type: 'light_cobra', label: 'Cobra Light' },
-  { category: 'asset', type: 'light_double', label: 'Double Blvd' },
-  { category: 'asset', type: 'light_pedestrian', label: 'Ped Lamp' },
-];
-
-const SAFETY_AND_FURNITURE_ITEMS: PlaceableKind[] = [
-  { category: 'asset', type: 'bus_stop', label: 'Bus Stop' },
-  { category: 'asset', type: 'parking_bay', label: 'Parking Bay' },
-  { category: 'asset', type: 'bus_shelter', label: 'Bus Shelter' },
-  { category: 'asset', type: 'guardrail', label: 'Guardrail' },
-  { category: 'asset', type: 'drain', label: 'Storm Drain' },
-  { category: 'asset', type: 'bench', label: 'Bench' },
-  { category: 'asset', type: 'bollard', label: 'Bollard' },
-  { category: 'asset', type: 'sign_stop', label: 'Stop (R1)' },
-  { category: 'asset', type: 'sign_yield', label: 'Yield (R2)' },
-  { category: 'asset', type: 'sign_speed', label: 'Speed (R201)' },
-  { category: 'asset', type: 'sign_warning', label: 'Warn (W-Ser)' },
-];
-
-const BUILDING_AND_LANDSCAPE_ITEMS: PlaceableKind[] = [
-  { category: 'prop', type: 'building_low', label: 'Low Bldg' },
-  { category: 'prop', type: 'building_mid', label: 'Mid Bldg' },
-  { category: 'prop', type: 'building_tower', label: 'Tower' },
-  { category: 'prop', type: 'tree_deciduous', label: 'Oak Tree' },
-  { category: 'prop', type: 'tree_pine', label: 'Pine Tree' },
-  { category: 'prop', type: 'tree_palm', label: 'Palm Tree' },
-  { category: 'prop', type: 'bush', label: 'Bush' },
-  { category: 'prop', type: 'grass_patch', label: 'Grass Patch' },
-];
-
-function getItemIcon(item: PlaceableKind) {
-  switch (item.type) {
-    case 'signal_mast':
-    case 'signal_head':
-    case 'sign_stop':
-    case 'sign_yield':
-    case 'sign_speed':
-    case 'sign_warning':
-      return Signpost;
-    case 'light_solar':
-      return Sun;
-    case 'light_cobra':
-    case 'light_double':
-    case 'light_pedestrian':
-      return Lamp;
-    case 'guardrail':
-      return Fence;
-    case 'drain':
-      return Droplets;
-    case 'bus_stop':
-    case 'parking_bay':
-    case 'bus_shelter':
-    case 'bench':
-    case 'bollard':
-      return Landmark;
-    case 'building_low':
-    case 'building_mid':
-    case 'building_tower':
-      return Building2;
-    default:
-      return Trees;
-  }
-}
-
 export const WorldPanel: React.FC<WorldPanelProps> = ({
   network,
   snapshot,
   selection,
-  activePlaceable,
   activeTool,
   riverDraftCount,
-  onSelectPlaceable,
   onSetTool,
   onFinishRiver,
   onCancelRiver,
@@ -149,11 +81,6 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
     selection?.kind === 'river'
       ? (network.rivers || []).find((r) => r.id === selection.id) || null
       : null;
-
-  const isSelectedItem = (item: PlaceableKind) =>
-    activeTool === 'place' &&
-    activePlaceable.category === item.category &&
-    activePlaceable.type === item.type;
 
   const pedEnabled = network.pedestriansEnabled !== false;
   const pedTarget = network.pedestrianCount ?? 14;
@@ -356,95 +283,9 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
         </div>
       </section>
 
-      {/* Placement Palette */}
-      <section className="space-y-3 border-t border-slate-200 pt-3.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold text-slate-900">Placement Palette</span>
-          {activeTool === 'place' && (
-            <span className="text-[10px] font-medium text-sky-700">Click 2D plan to place</span>
-          )}
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-medium text-slate-500">Signals & Street Lighting</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {SIGNAL_AND_LIGHT_ITEMS.map((item) => {
-              const Icon = getItemIcon(item);
-              const active = isSelectedItem(item);
-              return (
-                <button
-                  key={item.type}
-                  onClick={() => {
-                    onSelectPlaceable(item);
-                    onSetTool('place');
-                  }}
-                  className={`flex items-center gap-1.5 rounded border px-2 py-1.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
-                    active
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Icon className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-medium text-slate-500">Safety & Street Furniture</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {SAFETY_AND_FURNITURE_ITEMS.map((item) => {
-              const Icon = getItemIcon(item);
-              const active = isSelectedItem(item);
-              return (
-                <button
-                  key={item.type}
-                  onClick={() => {
-                    onSelectPlaceable(item);
-                    onSetTool('place');
-                  }}
-                  className={`flex items-center gap-1.5 rounded border px-2 py-1.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
-                    active
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Icon className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-medium text-slate-500">Buildings & Landscaping</div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {BUILDING_AND_LANDSCAPE_ITEMS.map((item) => {
-              const Icon = getItemIcon(item);
-              const active = isSelectedItem(item);
-              return (
-                <button
-                  key={item.type}
-                  onClick={() => {
-                    onSelectPlaceable(item);
-                    onSetTool('place');
-                  }}
-                  className={`flex items-center gap-1.5 rounded border px-2 py-1.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
-                    active
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Icon className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+      {/* Concise tip directing placement to left pallets to reduce UI duplication */}
+      <section className="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-3 py-2 text-[10px] leading-relaxed text-slate-600">
+        Place houses, warehouses, shops, schools, hospitals, filling stations, grass patches, billboards, and fences from the <strong>Misc</strong> &amp; <strong>Aux</strong> pallets on the left. Select any item on the map to reshape, add a perimeter fence, or upload billboard artwork below.
       </section>
 
       {/* Selected Street Asset Editor */}
@@ -484,6 +325,57 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
               className="w-full"
             />
           </div>
+
+          {selectedAsset.type === 'fence' && (
+            <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2">
+              <label className="block space-y-0.5">
+                <span className="text-[10px] text-slate-600">Fence Style</span>
+                <select
+                  value={selectedAsset.fenceStyle ?? 'palisade'}
+                  onChange={(e) =>
+                    onUpdateAsset(selectedAsset.id, { fenceStyle: e.target.value as FenceStyle })
+                  }
+                  className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                >
+                  <option value="palisade">Palisade Steel</option>
+                  <option value="chain_link">Chain Link</option>
+                  <option value="brick">Brick Wall</option>
+                  <option value="timber">Timber</option>
+                  <option value="wire">Wire Strand</option>
+                </select>
+              </label>
+              <div className="space-y-1">
+                <div className="flex justify-between text-[10px]">
+                  <span className="text-slate-600">Length</span>
+                  <span className="font-mono-num">{(selectedAsset.length ?? 16).toFixed(1)} m</span>
+                </div>
+                <input
+                  type="range"
+                  min={4}
+                  max={80}
+                  step={1}
+                  value={selectedAsset.length ?? 16}
+                  onChange={(e) => onUpdateAsset(selectedAsset.id, { length: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-[10px]">
+                  <span className="text-slate-600">Height</span>
+                  <span className="font-mono-num">{(selectedAsset.height ?? 2.0).toFixed(1)} m</span>
+                </div>
+                <input
+                  type="range"
+                  min={1.0}
+                  max={4.0}
+                  step={0.1}
+                  value={selectedAsset.height ?? 2.0}
+                  onChange={(e) => onUpdateAsset(selectedAsset.id, { height: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+            </div>
+          )}
 
           {(selectedAsset.type === 'guardrail' ||
             selectedAsset.type === 'bus_stop' ||
@@ -653,79 +545,271 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
             />
           </div>
 
-          {(selectedProp.type.startsWith('building_') || selectedProp.type === 'grass_patch') && (
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-[10px] text-slate-500">Width (m)</span>
-                <input
-                  type="number"
-                  min={6}
-                  max={60}
-                  step={1}
-                  value={selectedProp.width ?? (selectedProp.type === 'grass_patch' ? 28 : 16)}
-                  onChange={(e) => onUpdateProp(selectedProp.id, { width: Number(e.target.value) })}
-                  className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[10px] text-slate-500">Depth (m)</span>
-                <input
-                  type="number"
-                  min={6}
-                  max={60}
-                  step={1}
-                  value={selectedProp.depth ?? (selectedProp.type === 'grass_patch' ? 22 : 14)}
-                  onChange={(e) => onUpdateProp(selectedProp.id, { depth: Number(e.target.value) })}
-                  className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
-                />
-              </label>
-            </div>
-          )}
+          {isResizablePropType(selectedProp.type) && (() => {
+            const meta = BUILDING_META[selectedProp.type];
+            const curW = selectedProp.width ?? meta?.width ?? (selectedProp.type === 'grass_patch' ? 28 : 9);
+            const curD = selectedProp.depth ?? meta?.depth ?? (selectedProp.type === 'grass_patch' ? 22 : 2);
+            const curH = selectedProp.height ?? meta?.height ?? (selectedProp.type === 'billboard' ? 6.8 : 0.25);
+            const curShape: PropShape =
+              selectedProp.shape ??
+              (selectedProp.type === 'grass_patch' ? 'oval' : meta?.defaultShape ?? 'rect');
+            return (
+              <>
+                {selectedProp.type !== 'billboard' && (
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-medium text-slate-600">Footprint Shape</span>
+                    <select
+                      value={curShape}
+                      onChange={(e) => {
+                        const nextShape = e.target.value as PropShape;
+                        onUpdateProp(selectedProp.id, {
+                          shape: nextShape,
+                          points:
+                            nextShape === 'polygon' && !selectedProp.points?.length
+                              ? getDefaultPolygonPoints(curW, curD)
+                              : selectedProp.points,
+                        });
+                      }}
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                    >
+                      <option value="rect">Rectangle</option>
+                      <option value="rounded">Rounded</option>
+                      <option value="oval">Oval / Ellipse</option>
+                      <option value="l_shape">L-Shape</option>
+                      <option value="polygon">Custom Polygon (drag corners)</option>
+                    </select>
+                  </div>
+                )}
 
-          {selectedProp.type.startsWith('building_') && (
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-[10px] text-slate-500">Height (m)</span>
-                <input
-                  type="number"
-                  min={4}
-                  max={65}
-                  step={1}
-                  value={
-                    selectedProp.height ??
-                    (selectedProp.type === 'building_tower'
-                      ? 34
-                      : selectedProp.type === 'building_mid'
-                        ? 16
-                        : 7)
-                  }
-                  onChange={(e) => onUpdateProp(selectedProp.id, { height: Number(e.target.value) })}
-                  className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[10px] text-slate-500">Facade Tint</span>
-                <input
-                  type="color"
-                  value={selectedProp.color ?? '#cbd5e1'}
-                  onChange={(e) => onUpdateProp(selectedProp.id, { color: e.target.value })}
-                  className="h-7 w-full cursor-pointer rounded border border-slate-200 bg-white p-0.5"
-                />
-              </label>
-            </div>
-          )}
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-slate-500">Width (m)</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={120}
+                      step={0.5}
+                      value={curW}
+                      onChange={(e) =>
+                        onUpdateProp(selectedProp.id, { width: Math.max(2, Number(e.target.value)) })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-slate-500">Depth (m)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      step={0.5}
+                      value={curD}
+                      onChange={(e) =>
+                        onUpdateProp(selectedProp.id, { depth: Math.max(1, Number(e.target.value)) })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+
+                {(isBuildingType(selectedProp.type) || selectedProp.type === 'billboard') && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-slate-500">Height (m)</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={80}
+                        step={0.5}
+                        value={curH}
+                        onChange={(e) =>
+                          onUpdateProp(selectedProp.id, { height: Math.max(2, Number(e.target.value)) })
+                        }
+                        className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-slate-500">
+                        {selectedProp.type === 'billboard' ? 'Board Bg Color' : 'Facade Tint'}
+                      </span>
+                      <input
+                        type="color"
+                        value={selectedProp.color ?? meta?.color ?? '#0f172a'}
+                        onChange={(e) => onUpdateProp(selectedProp.id, { color: e.target.value })}
+                        className="h-7 w-full cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {selectedProp.type === 'grass_patch' && (
+                  <label className="flex items-center justify-between text-[10px]">
+                    <span className="text-slate-600">Grass Tint</span>
+                    <input
+                      type="color"
+                      value={selectedProp.color ?? '#86b86b'}
+                      onChange={(e) => onUpdateProp(selectedProp.id, { color: e.target.value })}
+                      className="h-7 w-16 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+                    />
+                  </label>
+                )}
+              </>
+            );
+          })()}
 
           {selectedProp.type === 'billboard' && (
-            <label className="block space-y-1">
-              <span className="text-[10px] text-slate-500">Billboard Text</span>
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+              <div className="text-[10px] font-semibold text-slate-800">Billboard Content</div>
+              <label className="block space-y-0.5">
+                <span className="text-[10px] text-slate-500">Message Text</span>
+                <input
+                  type="text"
+                  value={selectedProp.text ?? 'DRIVE SAFE'}
+                  onChange={(e) => onUpdateProp(selectedProp.id, { text: e.target.value })}
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                />
+              </label>
+              <label className="flex items-center justify-between text-[10px]">
+                <span className="text-slate-600">Text Color</span>
+                <input
+                  type="color"
+                  value={selectedProp.textColor ?? '#ffffff'}
+                  onChange={(e) => onUpdateProp(selectedProp.id, { textColor: e.target.value })}
+                  className="h-6 w-14 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+                />
+              </label>
+              <div className="flex items-center gap-1.5">
+                <label className="flex-1 cursor-pointer rounded border border-slate-300 bg-white px-2 py-1 text-center text-[10px] font-medium text-slate-700 hover:bg-slate-100">
+                  {selectedProp.imageDataUrl ? 'Replace Image' : 'Upload Image'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          onUpdateProp(selectedProp.id, { imageDataUrl: reader.result });
+                        }
+                      };
+                      reader.readAsDataURL(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {selectedProp.imageDataUrl && (
+                  <button
+                    onClick={() => onUpdateProp(selectedProp.id, { imageDataUrl: undefined })}
+                    className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-medium text-rose-700 hover:bg-rose-100"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {selectedProp.imageDataUrl && (
+                <img
+                  src={selectedProp.imageDataUrl}
+                  alt="Billboard preview"
+                  className="h-14 w-full rounded border border-slate-200 object-cover"
+                />
+              )}
+            </div>
+          )}
+
+          {/* Perimeter Fence around any EnvProp */}
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+            <label className="flex cursor-pointer items-center justify-between text-[11px] font-semibold text-slate-800">
+              <span className="flex items-center gap-1.5">
+                <Fence className="h-3.5 w-3.5 text-slate-600" /> Perimeter Fence
+              </span>
               <input
-                type="text"
-                value={selectedProp.text ?? 'DRIVE SAFE'}
-                onChange={(e) => onUpdateProp(selectedProp.id, { text: e.target.value })}
-                className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                type="checkbox"
+                checked={Boolean(selectedProp.fence?.enabled)}
+                onChange={(e) =>
+                  onUpdateProp(selectedProp.id, {
+                    fence: {
+                      enabled: e.target.checked,
+                      style: selectedProp.fence?.style ?? 'palisade',
+                      heightM: selectedProp.fence?.heightM ?? 2.0,
+                      offsetM: selectedProp.fence?.offsetM ?? 2.0,
+                      color: selectedProp.fence?.color ?? '#334155',
+                    },
+                  })
+                }
               />
             </label>
-          )}
+            {selectedProp.fence?.enabled && (
+              <div className="space-y-1.5 pt-0.5">
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-slate-500">Fence Style</span>
+                  <select
+                    value={selectedProp.fence.style}
+                    onChange={(e) =>
+                      onUpdateProp(selectedProp.id, {
+                        fence: { ...selectedProp.fence!, style: e.target.value as FenceStyle },
+                      })
+                    }
+                    className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                  >
+                    <option value="palisade">Palisade Steel</option>
+                    <option value="chain_link">Chain Link</option>
+                    <option value="brick">Brick Wall</option>
+                    <option value="timber">Timber</option>
+                    <option value="wire">Wire Strand</option>
+                  </select>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Height (m)</span>
+                    <input
+                      type="number"
+                      min={0.8}
+                      max={4.5}
+                      step={0.1}
+                      value={selectedProp.fence.heightM ?? 2.0}
+                      onChange={(e) =>
+                        onUpdateProp(selectedProp.id, {
+                          fence: { ...selectedProp.fence!, heightM: Number(e.target.value) },
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Offset (m)</span>
+                    <input
+                      type="number"
+                      min={0.4}
+                      max={12}
+                      step={0.2}
+                      value={selectedProp.fence.offsetM ?? 2.0}
+                      onChange={(e) =>
+                        onUpdateProp(selectedProp.id, {
+                          fence: { ...selectedProp.fence!, offsetM: Number(e.target.value) },
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                    />
+                  </label>
+                </div>
+                <label className="flex items-center justify-between text-[10px]">
+                  <span className="text-slate-600">Fence Color</span>
+                  <input
+                    type="color"
+                    value={selectedProp.fence.color ?? '#334155'}
+                    onChange={(e) =>
+                      onUpdateProp(selectedProp.id, {
+                        fence: { ...selectedProp.fence!, color: e.target.value },
+                      })
+                    }
+                    className="h-6 w-14 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
         </section>
       )}
 
@@ -760,6 +844,33 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
               onChange={(e) => onUpdateRiver(selectedRiver.id, { width: Number(e.target.value) })}
               className="w-full"
             />
+          </div>
+          <div className="space-y-1">
+            <span className="text-[11px] text-slate-600">Rotate River</span>
+            <div className="grid grid-cols-3 gap-1">
+              {[-15, 15, 90].map((deg) => (
+                <button
+                  key={deg}
+                  onClick={() => {
+                    if (selectedRiver.points.length < 2) return;
+                    const rad = (deg * Math.PI) / 180;
+                    const cx = selectedRiver.points.reduce((s, p) => s + p.x, 0) / selectedRiver.points.length;
+                    const cz = selectedRiver.points.reduce((s, p) => s + p.z, 0) / selectedRiver.points.length;
+                    const c = Math.cos(rad);
+                    const s = Math.sin(rad);
+                    onUpdateRiver(selectedRiver.id, {
+                      points: selectedRiver.points.map((pt) => ({
+                        x: Math.round((cx + (pt.x - cx) * c - (pt.z - cz) * s) * 2) / 2,
+                        z: Math.round((cz + (pt.x - cx) * s + (pt.z - cz) * c) * 2) / 2,
+                      })),
+                    });
+                  }}
+                  className="rounded border border-slate-200 bg-white py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {deg > 0 ? `+${deg}°` : `${deg}°`}
+                </button>
+              ))}
+            </div>
           </div>
           <label className="flex items-center justify-between text-[11px]">
             <span className="text-slate-600">Water Tint</span>

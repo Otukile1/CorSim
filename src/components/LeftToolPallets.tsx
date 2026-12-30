@@ -4,20 +4,24 @@ import {
   Building2,
   Bus,
   ChevronRight,
-  CircleDot,
   Columns2,
+  CornerDownRight,
   Eye,
   EyeOff,
+  Fence,
   GitBranch,
   Hand,
+  Home,
   Layers,
   MousePointer2,
   PersonStanding,
-  Route,
+  Ruler,
   Signpost,
   Sparkles,
   Spline,
+  Store,
   Trees,
+  Warehouse,
   Waves,
   X,
 } from 'lucide-react';
@@ -40,7 +44,31 @@ interface LeftToolPalletsProps {
   onOpenProperties: () => void;
   onAutoIslands: () => void;
   onAutoLandscape: () => void;
+  onAddSlipLane?: () => void;
+  onOpenCrossSection?: () => void;
 }
+
+/** Custom unmistakable Road SVG icon (two-lane road with dashed centerline) */
+const RoadIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <path d="M7 20L10 4" />
+    <path d="M17 20L14 4" />
+    <path d="M12 6v2" />
+    <path d="M12 11v2" />
+    <path d="M12 16v3" />
+  </svg>
+);
+
+/** Custom unmistakable 4-Way Intersection SVG icon */
+const IntersectionIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <path d="M9 3v6H3" />
+    <path d="M15 3v6h6" />
+    <path d="M9 21v-6H3" />
+    <path d="M15 21v-6h6" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+  </svg>
+);
 
 const AUXILIARY_ITEMS: PlaceableKind[] = [
   { category: 'asset', type: 'bus_stop', label: 'Bus Stop Bay' },
@@ -48,6 +76,8 @@ const AUXILIARY_ITEMS: PlaceableKind[] = [
   { category: 'asset', type: 'sign_bus_stop', label: 'Bus Sign (SADC)' },
   { category: 'asset', type: 'parking_bay', label: 'Parking Bays' },
   { category: 'asset', type: 'wheelchair_ramp', label: 'Wheelchair Ramp' },
+  { category: 'asset', type: 'fence', label: 'Perimeter Fence' },
+  { category: 'asset', type: 'guardrail', label: 'Guardrail' },
   { category: 'asset', type: 'sign_stop', label: 'Stop Sign (R1)' },
   { category: 'asset', type: 'sign_yield', label: 'Yield Sign (R2)' },
   { category: 'asset', type: 'sign_speed', label: 'Speed Sign' },
@@ -59,27 +89,59 @@ const AUXILIARY_ITEMS: PlaceableKind[] = [
   { category: 'asset', type: 'light_cobra', label: 'Cobra Light' },
   { category: 'asset', type: 'light_double', label: 'Double Blvd' },
   { category: 'asset', type: 'light_pedestrian', label: 'Ped Lamp' },
-  { category: 'asset', type: 'guardrail', label: 'Guardrail' },
   { category: 'asset', type: 'drain', label: 'Storm Drain' },
   { category: 'asset', type: 'bench', label: 'Bench' },
   { category: 'asset', type: 'bollard', label: 'Bollard' },
 ];
 
-const MISC_ITEMS: PlaceableKind[] = [
-  { category: 'prop', type: 'billboard', label: 'Billboard (3D)' },
-  { category: 'prop', type: 'building_low', label: 'Low Building' },
-  { category: 'prop', type: 'building_mid', label: 'Mid Building' },
-  { category: 'prop', type: 'building_tower', label: 'Tower' },
-  { category: 'prop', type: 'tree_deciduous', label: 'Oak Tree' },
-  { category: 'prop', type: 'tree_pine', label: 'Pine Tree' },
-  { category: 'prop', type: 'tree_palm', label: 'Palm Tree' },
-  { category: 'prop', type: 'bush', label: 'Landscaping Bush' },
-  { category: 'prop', type: 'grass_patch', label: 'Grass Patch' },
+const MISC_GROUPS: { title: string; items: PlaceableKind[] }[] = [
+  {
+    title: 'Residential Houses',
+    items: [
+      { category: 'prop', type: 'house_small', label: 'House (Small)' },
+      { category: 'prop', type: 'house_med', label: 'House (Medium)' },
+      { category: 'prop', type: 'house_big', label: 'House (Large)' },
+    ],
+  },
+  {
+    title: 'Commercial & Industrial',
+    items: [
+      { category: 'prop', type: 'warehouse_small', label: 'Warehouse (S)' },
+      { category: 'prop', type: 'warehouse_large', label: 'Warehouse (L)' },
+      { category: 'prop', type: 'shop_small', label: 'Shop (Small)' },
+      { category: 'prop', type: 'shop_large', label: 'Shop / Store (L)' },
+      { category: 'prop', type: 'supermarket', label: 'Supermarket' },
+      { category: 'prop', type: 'filling_station', label: 'Filling Station' },
+    ],
+  },
+  {
+    title: 'Civic & Office',
+    items: [
+      { category: 'prop', type: 'school', label: 'School' },
+      { category: 'prop', type: 'hospital', label: 'Hospital' },
+      { category: 'prop', type: 'clinic', label: 'Clinic' },
+      { category: 'prop', type: 'building_low', label: 'Low Office' },
+      { category: 'prop', type: 'building_mid', label: 'Mid Building' },
+      { category: 'prop', type: 'building_tower', label: 'Tower' },
+    ],
+  },
+  {
+    title: 'Signage, Fence & Nature',
+    items: [
+      { category: 'prop', type: 'billboard', label: 'Billboard (Image/Text)' },
+      { category: 'asset', type: 'fence', label: 'Fence Run' },
+      { category: 'prop', type: 'grass_patch', label: 'Grass Patch (Shapable)' },
+      { category: 'prop', type: 'tree_deciduous', label: 'Oak Tree' },
+      { category: 'prop', type: 'tree_pine', label: 'Pine Tree' },
+      { category: 'prop', type: 'tree_palm', label: 'Palm Tree' },
+      { category: 'prop', type: 'bush', label: 'Landscaping Bush' },
+    ],
+  },
 ];
 
 const PALLETS: { id: LeftPalletId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'road', label: 'Road', icon: Route },
-  { id: 'intersection', label: 'Jct', icon: CircleDot },
+  { id: 'road', label: 'Road', icon: RoadIcon },
+  { id: 'intersection', label: 'Jct', icon: IntersectionIcon },
   { id: 'auxiliary', label: 'Aux', icon: Bus },
   { id: 'misc', label: 'Misc', icon: Sparkles },
   { id: 'demand', label: 'Dem', icon: GitBranch },
@@ -97,6 +159,8 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
   onOpenProperties,
   onAutoIslands,
   onAutoLandscape,
+  onAddSlipLane,
+  onOpenCrossSection,
 }) => {
   const [openPallet, setOpenPallet] = useState<LeftPalletId | null>(null);
 
@@ -116,13 +180,25 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
 
   const showConnectors = network.showConnectors !== false;
 
+  const renderMiscIcon = (type: string) => {
+    if (type.startsWith('house_')) return <Home className="h-3.5 w-3.5 shrink-0" />;
+    if (type.startsWith('warehouse_')) return <Warehouse className="h-3.5 w-3.5 shrink-0" />;
+    if (type.startsWith('shop_') || type === 'supermarket' || type === 'filling_station')
+      return <Store className="h-3.5 w-3.5 shrink-0" />;
+    if (type === 'fence') return <Fence className="h-3.5 w-3.5 shrink-0" />;
+    if (type === 'billboard') return <Signpost className="h-3.5 w-3.5 shrink-0" />;
+    if (type.startsWith('tree_') || type === 'bush' || type === 'grass_patch')
+      return <Trees className="h-3.5 w-3.5 shrink-0" />;
+    return <Building2 className="h-3.5 w-3.5 shrink-0" />;
+  };
+
   return (
     <div className="relative flex h-full shrink-0">
-      {/* Slender Left Tool Rail + Pallet Tabs */}
+      {/* Slender Left Tool Rail */}
       <nav className="flex w-13 shrink-0 flex-col items-center gap-1 border-r border-slate-200 bg-white py-2">
         <button
           onClick={() => onSetTool('select')}
-          title="Select / Move (Ctrl+Click multi-select)"
+          title="Select / Move / Resize (Ctrl+Click multi-select)"
           className={`flex h-8 w-9 items-center justify-center rounded-md transition-colors ${
             activeTool === 'select' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
           }`}
@@ -176,13 +252,13 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
 
       {/* Expandable Pallet Drawer */}
       {openPallet && (
-        <div className="flex h-full w-56 flex-col overflow-y-auto border-r border-slate-200 bg-slate-50/95 p-3 text-xs shadow-sm">
+        <div className="flex h-full w-60 flex-col overflow-y-auto border-r border-slate-200 bg-slate-50/95 p-3 text-xs shadow-sm">
           <div className="mb-2.5 flex items-center justify-between border-b border-slate-200 pb-2">
             <span className="text-[11px] font-bold uppercase tracking-wide text-slate-800">
               {openPallet === 'road' && 'Road Pallet'}
               {openPallet === 'intersection' && 'Intersection Pallet'}
               {openPallet === 'auxiliary' && 'Auxiliary Pallet'}
-              {openPallet === 'misc' && 'Miscellaneous Pallet'}
+              {openPallet === 'misc' && 'Buildings & Misc'}
               {openPallet === 'demand' && 'Demand Pallet'}
             </span>
             <button onClick={() => setOpenPallet(null)} className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-800">
@@ -194,7 +270,7 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
           {openPallet === 'road' && (
             <div className="space-y-1.5">
               <p className="text-[10px] leading-snug text-slate-500">
-                Build roads first (0 vph), then add volumes. Right-click any road for sidewalks, cycle lanes, curbs, one-way &amp; texture.
+                New roads start as 1-lane one-way with no median. Left-click adds splice points; right-click finishes the road.
               </p>
               <button
                 onClick={() => onSetTool('road')}
@@ -202,7 +278,7 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
                   activeTool === 'road' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <Route className="h-3.5 w-3.5" /> Add Road
+                <RoadIcon className="h-4 w-4" /> Add Road
               </button>
               <button
                 onClick={() => onSetTool('splice')}
@@ -220,13 +296,29 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
               >
                 <Columns2 className="h-3.5 w-3.5" /> Toggle Road Median
               </button>
+              {onAddSlipLane && (
+                <button
+                  onClick={onAddSlipLane}
+                  className="flex w-full items-center gap-2 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-2 text-left text-[11px] font-medium text-sky-900 hover:bg-sky-100"
+                >
+                  <CornerDownRight className="h-3.5 w-3.5" /> Add Slip Lane (+ Island)
+                </button>
+              )}
+              {onOpenCrossSection && (
+                <button
+                  onClick={onOpenCrossSection}
+                  className="flex w-full items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-left text-[11px] font-medium text-slate-800 hover:bg-slate-100"
+                >
+                  <Ruler className="h-3.5 w-3.5 text-sky-600" /> Road Cross-Section
+                </button>
+              )}
               <button
                 onClick={() => onSetTool('island')}
                 className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
                   activeTool === 'island' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <Trees className="h-3.5 w-3.5" /> Add Turn/Refuge Island
+                <Trees className="h-3.5 w-3.5" /> Add Turn / Refuge Island
               </button>
               <button
                 onClick={onAutoIslands}
@@ -242,21 +334,10 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
                 <Layers className="h-3.5 w-3.5" /> Add Bridge / Interchange
               </button>
               <button
-                onClick={() =>
-                  onUpdateNetwork((n) => ({ ...n, showConnectors: n.showConnectors === false }))
-                }
-                className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-              >
-                <span>Connectors</span>
-                <span className={`font-mono-num text-[10px] font-bold ${showConnectors ? 'text-sky-700' : 'text-slate-400'}`}>
-                  {showConnectors ? 'VISIBLE' : 'HIDDEN'}
-                </span>
-              </button>
-              <button
                 onClick={onOpenProperties}
                 className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
               >
-                <span>Road Properties (Right)</span>
+                <span>Road Properties →</span>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </button>
             </div>
@@ -266,7 +347,7 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
           {openPallet === 'intersection' && (
             <div className="space-y-1.5">
               <p className="text-[10px] leading-snug text-slate-500">
-                Place intersections, configure Site ID/Title, stoplines, signal phases, pedestrian crossings &amp; gap acceptance in Properties on the right.
+                Place intersections or right-click any junction to set Yield/Stop approach priorities.
               </p>
               <button
                 onClick={() => onSetTool('node')}
@@ -274,7 +355,7 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
                   activeTool === 'node' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <CircleDot className="h-3.5 w-3.5" /> Add Intersection Node
+                <IntersectionIcon className="h-4 w-4" /> Add Intersection Node
               </button>
               <button
                 onClick={() => {
@@ -303,21 +384,10 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
                 <Signpost className="h-3.5 w-3.5" /> Place Signal Head
               </button>
               <button
-                onClick={() =>
-                  onUpdateNetwork((n) => ({ ...n, showConnectors: n.showConnectors === false }))
-                }
-                className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-              >
-                <span>Show Connectors</span>
-                <span className={`font-mono-num text-[10px] font-bold ${showConnectors ? 'text-sky-700' : 'text-slate-400'}`}>
-                  {showConnectors ? 'ON' : 'OFF'}
-                </span>
-              </button>
-              <button
                 onClick={onOpenProperties}
                 className="flex w-full items-center justify-between rounded-md border border-sky-200 bg-sky-50 px-2.5 py-2 text-[11px] font-semibold text-sky-900 hover:bg-sky-100"
               >
-                <span>Edit Site / Lanes / Peds</span>
+                <span>Priorities &amp; Phases →</span>
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -327,7 +397,7 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
           {openPallet === 'auxiliary' && (
             <div className="space-y-1.5">
               <p className="text-[10px] leading-snug text-slate-500">
-                Click an item, then click on the 2D canvas to place. Bus stops include shelters, waiting people &amp; resizing.
+                Click an item, then click on the 2D canvas to place.
               </p>
               <div className="grid grid-cols-1 gap-1">
                 {AUXILIARY_ITEMS.map((item) => (
@@ -350,35 +420,38 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
             </div>
           )}
 
-          {/* MISCELLANEOUS PALLET (all with 3D versions) */}
+          {/* MISCELLANEOUS & BUILDINGS PALLET */}
           {openPallet === 'misc' && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <p className="text-[10px] leading-snug text-slate-500">
-                All items include full 3D models. Click to place on the map.
+                Drag handles on buildings, grass patches, and billboards to resize or reshape. Add perimeter fences in the World tab.
               </p>
-              <div className="grid grid-cols-1 gap-1">
-                {MISC_ITEMS.map((item) => (
-                  <button
-                    key={item.type}
-                    onClick={() => {
-                      onSelectPlaceable(item);
-                      onSetTool('place');
-                    }}
-                    className={`flex items-center gap-2 rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
-                      isPlacedActive(item)
-                        ? 'border-emerald-700 bg-emerald-700 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {item.type.startsWith('building') ? (
-                      <Building2 className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <Trees className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </div>
+              {MISC_GROUPS.map((grp) => (
+                <div key={grp.title} className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    {grp.title}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1">
+                    {grp.items.map((item) => (
+                      <button
+                        key={`${item.category}-${item.type}`}
+                        onClick={() => {
+                          onSelectPlaceable(item);
+                          onSetTool('place');
+                        }}
+                        className={`flex items-center gap-2 rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                          isPlacedActive(item)
+                            ? 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {renderMiscIcon(item.type)}
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
               <div className="space-y-1.5 border-t border-slate-200 pt-2">
                 <button
                   onClick={() => onSetTool('river')}
@@ -439,10 +512,10 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
                 The <strong>Demand</strong> tab is open on the right. Configure:
               </p>
               <ul className="list-disc space-y-1 pl-4 text-[10px] text-slate-600">
-                <li>Traffic volumes by vehicle class (Cars, Heavy, Buses, Motorcycles, Combis, Tractors)</li>
-                <li>Beginning-of-route volumes &amp; turning movement counts (L / T / R)</li>
-                <li>Warm-up, 4×15-min Analysis Peak, and Cool-down simulation phases</li>
-                <li>4-Step Travel Demand Model (Gen → OD → Mode → Route)</li>
+                <li>Traffic volumes by vehicle class</li>
+                <li>Origin volumes &amp; turning movement counts (L / T / R)</li>
+                <li>Warm-up, 4×15-min Analysis Peak, and Cool-down phases</li>
+                <li>4-Step Travel Demand Model</li>
               </ul>
               <button
                 onClick={onOpenDemand}

@@ -202,6 +202,21 @@ export type RoadStructureType = 'grade' | 'bridge' | 'culvert' | 'overpass';
 
 export type RoadLightingType = 'none' | 'cobra' | 'solar' | 'double' | 'pedestrian';
 
+export type FenceStyle = 'chain_link' | 'palisade' | 'brick' | 'timber' | 'wire';
+
+export interface FenceConfig {
+  enabled: boolean;
+  style: FenceStyle;
+  heightM: number; // default 1.8m
+  gateSide?: 'none' | 'front' | 'back' | 'left' | 'right';
+  offsetM?: number; // clearance around object footprint (default 1.5m)
+  color?: string;
+}
+
+export type PropShape = 'rect' | 'rounded' | 'oval' | 'l_shape' | 'polygon';
+
+export type ApproachPriority = 'major' | 'free' | 'yield' | 'stop' | 'minor';
+
 export type StreetAssetType =
   | 'signal_mast'
   | 'signal_head'
@@ -210,6 +225,7 @@ export type StreetAssetType =
   | 'light_double'
   | 'light_pedestrian'
   | 'guardrail'
+  | 'fence'
   | 'drain'
   | 'bench'
   | 'bus_shelter'
@@ -232,7 +248,7 @@ export interface StreetAsset {
   x: number;
   z: number;
   rotation: number; // radians
-  length?: number; // for guardrail, bus_stop, parking_bay (m)
+  length?: number; // for guardrail, fence, bus_stop, parking_bay (m)
   width?: number; // for bus_stop, parking_bay (m)
   height?: number; // optional custom height (m)
   speedLimit?: number; // posted speed for sign_speed (km/h)
@@ -241,12 +257,26 @@ export interface StreetAsset {
   waitingCount?: number; // people waiting at bus stop
   mergedWithRoad?: boolean; // bus stop bay merged smoothly into curb
   label?: string;
+  fenceStyle?: FenceStyle; // for standalone fence asset
+  points?: { x: number; z: number }[]; // optional custom polyline for fence
 }
 
 export type EnvPropType =
   | 'building_low'
   | 'building_mid'
   | 'building_tower'
+  | 'house_small'
+  | 'house_med'
+  | 'house_big'
+  | 'warehouse_small'
+  | 'warehouse_large'
+  | 'shop_small'
+  | 'shop_large'
+  | 'supermarket'
+  | 'school'
+  | 'hospital'
+  | 'clinic'
+  | 'filling_station'
   | 'billboard'
   | 'tree_deciduous'
   | 'tree_pine'
@@ -265,7 +295,12 @@ export interface EnvProp {
   depth?: number; // building/grass depth (m)
   height?: number; // building/billboard height (m)
   color?: string;
+  textColor?: string; // billboard text color
   text?: string; // billboard text
+  imageDataUrl?: string; // billboard uploaded image
+  shape?: PropShape; // rect | rounded | oval | l_shape | polygon
+  points?: { x: number; z: number }[]; // local-space polygon vertices when shape === 'polygon'
+  fence?: FenceConfig; // optional perimeter fence around component
 }
 
 export interface RiverPath {
@@ -433,6 +468,7 @@ export interface IntersectionNode {
   cornerStyle?: 'bell_mouth' | 'rounded' | 'square';
   tactileCurbs?: boolean;
   majorRoadId?: string; // for TWSC
+  legPriorities?: Record<string, ApproachPriority>; // per-roadId priority for yield/twsc/awsc
   hasCentralIsland?: boolean;
   hasChannelIslands?: boolean;
   hasRefugeIslands?: boolean;
@@ -498,6 +534,10 @@ export interface RoadSegment {
   turnVolumesBackward?: { left: number; through: number; right: number }; // explicit turning counts at fromNode
   classVolumesForward?: Partial<Record<VehicleClassId, number>>; // demand by vehicle class (vph)
   classVolumesBackward?: Partial<Record<VehicleClassId, number>>;
+  nameOffsetX?: number; // draggable street name label world offset X (m)
+  nameOffsetZ?: number; // draggable street name label world offset Z (m)
+  slipLaneSide?: SideOption; // snapped outer-edge slip/bypass lane
+  slipLaneLengthM?: number; // length of slip lane near intersection
 }
 
 export interface TrafficIsland {
@@ -707,7 +747,7 @@ export interface SimulationSnapshot {
 }
 
 export interface SelectionTarget {
-  kind: 'node' | 'road' | 'island' | 'vehicle' | 'asset' | 'prop' | 'river';
+  kind: 'node' | 'road' | 'median' | 'island' | 'vehicle' | 'asset' | 'prop' | 'river';
   id: string;
 }
 

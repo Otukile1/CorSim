@@ -10,10 +10,12 @@ import {
   getRoadSliceSamples,
   LaneArrowCode,
   RoadGeometry,
+  roadLaneLat,
   roadLaneToWorld,
   sampleRoadAt,
 } from './geometry';
 import { getRoadElevationAt, getRoadLaneLayout } from './world';
+import { BUILDING_META, getPropContourLocal, getPropDimensions, getPropFenceLoop, isBuildingType } from './propShapes';
 import { TrafficSimulation } from './simulation';
 import { LOS_COLORS, VEHICLE_CLASSES } from '../data/presets';
 import { getRoadTexture3D, getSignTexture3D, getStandardLineColors } from './textures';
@@ -21,6 +23,7 @@ import { buildMapGroundCanvas3D } from './mapTiles';
 import {
   AnimalState,
   EnvProp,
+  FenceStyle,
   IntersectionNode,
   PedestrianState,
   RiverPath,
@@ -227,6 +230,8 @@ export class TrafficScene3D {
   private activeNetworkHash = '';
   private cameraPresetGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private followMode = false;
+  private hasAutoFramed = false;
+  private billboardTexCache = new Map<string, THREE.CanvasTexture>();
   private raycaster = new THREE.Raycaster();
   private onSelectVehicle?: (id: number | null) => void;
   private frameId = 0;
@@ -263,7 +268,7 @@ export class TrafficScene3D {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.5, 900);
+    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.5, 2600);
     this.camera.position.set(58, 52, 66);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -271,7 +276,7 @@ export class TrafficScene3D {
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.485;
     this.controls.minDistance = 8;
-    this.controls.maxDistance = 320;
+    this.controls.maxDistance = 900;
     this.controls.target.set(0, 0, 0);
     this.controls.addEventListener('start', () => {
       this.cameraPresetGoal = null;
@@ -492,14 +497,53 @@ export class TrafficScene3D {
     }
   }
 
-  public setCameraPreset(preset: Camera3DPreset): void {
+  public fitToNetwork(sim: TrafficSimulation, instant = false): void {
+    const nodes = sim.network.nodes;
+    const props = sim.network.envProps || [];
+    if (nodes.length === 0 && props.length === 0) return;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const n of nodes) {
+      if (n.x < minX) minX = n.x;
+      if (n.x > maxX) maxX = n.x;
+      if (n.z < minZ) minZ = n.z;
+      if (n.z > maxZ) maxZ = n.z;
+    }
+    for (const p of props) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const span = Math.max(45, maxX - minX, maxZ - minZ);
+    const dist = Math.min(620, Math.max(48, span * 1.15));
+    const goalPos = new THREE.Vector3(cx + dist * 0.62, dist * 0.58, cz + dist * 0.72);
+    const goalTarget = new THREE.Vector3(cx, 0, cz);
+    if (instant) {
+      this.camera.position.copy(goalPos);
+      this.controls.target.copy(goalTarget);
+      this.cameraPresetGoal = null;
+      this.controls.update();
+    } else {
+      this.cameraPresetGoal = { pos: goalPos, target: goalTarget };
+    }
+  }
+
+  public setCameraPreset(preset: Camera3DPreset, sim?: TrafficSimulation): void {
     this.followMode = preset === 'follow';
     if (preset === 'iso') {
-      this.cameraPresetGoal = { pos: new THREE.Vector3(58, 52, 66), target: new THREE.Vector3(0, 0, 0) };
+      if (sim && (sim.network.nodes.length > 0 || (sim.network.envProps || []).length > 0)) {
+        this.fitToNetwork(sim, false);
+      } else {
+        this.cameraPresetGoal = { pos: new THREE.Vector3(58, 52, 66), target: new THREE.Vector3(0, 0, 0) };
+      }
     } else if (preset === 'overhead') {
-      this.cameraPresetGoal = { pos: new THREE.Vector3(0, 128, 12), target: new THREE.Vector3(0, 0, 0) };
+      const target = this.controls.target.clone();
+      this.cameraPresetGoal = { pos: new THREE.Vector3(target.x, 128, target.z + 12), target };
     } else if (preset === 'street') {
-      this.cameraPresetGoal = { pos: new THREE.Vector3(24, 5.8, 18), target: new THREE.Vector3(-4, 2.2, -2) };
+      const target = this.controls.target.clone();
+      this.cameraPresetGoal = { pos: new THREE.Vector3(target.x + 24, 5.8, target.z + 18), target: new THREE.Vector3(target.x, 2.2, target.z) };
     }
   }
 
@@ -520,6 +564,7 @@ export class TrafficScene3D {
       nodes: n.nodes.map((nd) => [
         nd.id, nd.x, nd.z, nd.controlType, nd.roundaboutRadius, nd.roundaboutLanes,
         nd.cornerRadius, nd.cornerStyle ?? 'bell_mouth', nd.tactileCurbs !== false,
+        nd.legPriorities || {},
       ]),
       roads: n.roads.map((r) => [
         r.id, r.name, r.fromNodeId, r.toNodeId, r.lanesForward, r.lanesBackward, r.laneWidth,
@@ -533,6 +578,7 @@ export class TrafficScene3D {
         r.sidewalksEnabled, r.sidewalkSide, r.sidewalkWidth, r.sidewalkLengthM,
         r.bikeLaneEnabled, r.bikeLaneSide, r.bikeLaneWidth, r.bikeLaneLengthM, r.bikeLaneBothSides,
         r.curbSide, r.medianSide, r.oneWay,
+        r.nameOffsetX ?? 0, r.nameOffsetZ ?? 0, r.slipLaneSide ?? 'none', r.slipLaneLengthM ?? 0,
       ]),
       islands: n.islands,
       assets: n.assets || [],
@@ -730,6 +776,7 @@ export class TrafficScene3D {
     mat: THREE.Material,
     step = 3.5,
   ): THREE.Mesh | null {
+    if (Math.abs(latB - latA) < 0.02 || endD <= startD + 0.05) return null;
     const slice = getRoadSliceSamples(geom, startD, endD, step);
     if (slice.length < 2) return null;
     const shape = new THREE.Shape();
@@ -813,19 +860,25 @@ export class TrafficScene3D {
     if (deck) this.staticGroup.add(deck);
 
     if (markLen > 2) {
+      const isOneWaySingle = road.lanesForward === 0 || road.lanesBackward === 0;
       // Edge solid lines (yellow on SADC, white on MUTCD), per-lane control tints & variable-width dashed lane dividers
       for (const dir of ['forward', 'backward'] as const) {
         const layout = getRoadLaneLayout(road, dir);
-        const dSign = dir === 'forward' ? 1 : -1;
-        const edgeLat = sideSign * dSign * (medianHalf + layout.totalWidth);
+        if (layout.entries.length === 0) continue;
+        const edgeLat = roadLaneLat(geom, dir, layout.totalWidth);
         const edgeLine = this.makeRoadRibbon3D(geom, startD, endD, edgeLat - 0.09, edgeLat + 0.09, 0.02, 0.15, edgeMat, step);
         if (edgeLine) this.staticGroup.add(edgeLine);
+        if (isOneWaySingle) {
+          const innerEdgeLat = roadLaneLat(geom, dir, 0);
+          const innerEdgeLine = this.makeRoadRibbon3D(geom, startD, endD, innerEdgeLat - 0.09, innerEdgeLat + 0.09, 0.02, 0.15, edgeMat, step);
+          if (innerEdgeLine) this.staticGroup.add(innerEdgeLine);
+        }
 
         for (const entry of layout.entries) {
           const ctrl = entry.config.control ?? 'open';
           if (ctrl === 'bus_only' || ctrl === 'bike' || ctrl === 'hov' || ctrl === 'closed' || ctrl === 'stop' || ctrl === 'yield') {
-            const innerL = sideSign * dSign * (medianHalf + entry.innerEdge);
-            const outerL = sideSign * dSign * (medianHalf + entry.outerEdge);
+            const innerL = roadLaneLat(geom, dir, entry.innerEdge);
+            const outerL = roadLaneLat(geom, dir, entry.outerEdge);
             const col =
               ctrl === 'bus_only' ? 0xbe123c
                 : ctrl === 'bike' ? 0x059669
@@ -840,7 +893,7 @@ export class TrafficScene3D {
         }
 
         for (let l = 1; l < layout.entries.length; l++) {
-          const zLat = sideSign * dSign * (medianHalf + layout.entries[l].innerEdge);
+          const zLat = roadLaneLat(geom, dir, layout.entries[l].innerEdge);
           for (let d = startD + 1.5; d < endD - 2.5; d += 7.0) {
             const dp = sampleRoadAt(geom, d + 1.5);
             const dash = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.02, 0.16), stripeMat);
@@ -849,12 +902,25 @@ export class TrafficScene3D {
             this.staticGroup.add(dash);
           }
         }
+
+        // Direction arrow on 1-lane one-way road so travel direction is clear in 3D
+        if (isOneWaySingle && markLen > 6) {
+          const midPt = sampleRoadAt(geom, (startD + endD) * 0.5);
+          const arrowMesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(3.2, 2.2),
+            this.getArrowMaterial('T'),
+          );
+          arrowMesh.rotation.x = -Math.PI / 2;
+          arrowMesh.rotation.z = -(midPt.heading + (dir === 'backward' ? Math.PI : 0));
+          arrowMesh.position.set(midPt.x, 0.168, midPt.z);
+          this.staticGroup.add(arrowMesh);
+        }
       }
 
-      // Median 3D geometry following the exact spline
+      // Median 3D geometry following the exact spline (skip on single-direction one-way roads)
       const medStart = startD + 1.0;
       const medEnd = endD - 1.0;
-      if (medEnd > medStart + 1) {
+      if (!isOneWaySingle && medEnd > medStart + 1) {
         if (road.medianType === 'none') {
           const lineMat = standard === 'SADC' || handedness === 'RHD' ? yellowMat : stripeMat;
           const cl = this.makeRoadRibbon3D(geom, startD, endD, -0.11, 0.11, 0.02, 0.155, lineMat, step);
@@ -1488,7 +1554,11 @@ export class TrafficScene3D {
       const spriteH = 3.2;
       const spriteW = spriteH * (canvas.width / canvas.height);
       sprite.scale.set(spriteW, spriteH, 1);
-      sprite.position.set(sp.x, deckY + 6.2, sp.z);
+      sprite.position.set(
+        sp.x + (geom.road.nameOffsetX ?? 0),
+        deckY + 6.2,
+        sp.z + (geom.road.nameOffsetZ ?? 0),
+      );
       sprite.renderOrder = 20;
       this.streetNamesGroup.add(sprite);
     }
@@ -1505,10 +1575,10 @@ export class TrafficScene3D {
 
       for (const dir of ['forward', 'backward'] as const) {
         const layout = getRoadLaneLayout(road, dir);
-        const dSign = dir === 'forward' ? 1 : -1;
+        if (layout.entries.length === 0) continue;
         for (const entry of layout.entries) {
-          const innerL = sideSign * dSign * (medianHalf + entry.innerEdge + 0.08);
-          const outerL = sideSign * dSign * (medianHalf + entry.outerEdge - 0.08);
+          const innerL = roadLaneLat(geom, dir, entry.innerEdge + 0.08);
+          const outerL = roadLaneLat(geom, dir, entry.outerEdge - 0.08);
           const key = `${road.id}:${dir}:${entry.index}`;
           const mat = new THREE.MeshBasicMaterial({
             color: 0x22c55e,
@@ -1548,6 +1618,10 @@ export class TrafficScene3D {
     if (hash !== this.activeNetworkHash) {
       this.activeNetworkHash = hash;
       this.rebuildStaticWorld(sim);
+      if (!this.hasAutoFramed && (sim.network.nodes.length > 0 || (sim.network.envProps || []).length > 0)) {
+        this.hasAutoFramed = true;
+        this.fitToNetwork(sim, true);
+      }
     }
 
     // Apply Site Display / LOS visibility (hides all vehicles cleanly when active)
@@ -1970,85 +2044,242 @@ export class TrafficScene3D {
     this.staticGroup.add(g);
   }
 
+  private addFenceLoop3D(
+    parent: THREE.Group,
+    pts: { x: number; z: number }[],
+    style: FenceStyle,
+    heightM: number,
+    closed = true,
+    color?: string,
+  ): void {
+    const h = Math.max(0.8, Math.min(4.5, heightM || 1.8));
+    const baseColor =
+      color ||
+      (style === 'brick' ? '#9a3412' : style === 'timber' ? '#854d0e' : style === 'palisade' ? '#1e293b' : '#64748b');
+    const postMat = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.7, metalness: style === 'palisade' || style === 'chain_link' ? 0.6 : 0.1 });
+    const panelMat = new THREE.MeshStandardMaterial({
+      color: baseColor,
+      roughness: 0.75,
+      metalness: style === 'chain_link' ? 0.5 : 0.05,
+      transparent: style === 'chain_link' || style === 'wire' || style === 'palisade',
+      opacity: style === 'chain_link' ? 0.42 : style === 'wire' ? 0.32 : style === 'palisade' ? 0.85 : 1.0,
+    });
+    const segCount = closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.2) continue;
+      const ang = Math.atan2(dz, dx);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, h + 0.15, 0.16), postMat);
+      post.position.set(a.x, (h + 0.15) * 0.5, a.z);
+      parent.add(post);
+      const thick = style === 'brick' ? 0.22 : style === 'timber' ? 0.1 : 0.06;
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(len, h * (style === 'wire' ? 0.25 : 0.92), thick), panelMat);
+      panel.position.set((a.x + b.x) * 0.5, h * 0.5, (a.z + b.z) * 0.5);
+      panel.rotation.y = -ang;
+      panel.castShadow = style !== 'wire';
+      parent.add(panel);
+    }
+    if (!closed && pts.length > 0) {
+      const last = pts[pts.length - 1];
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, h + 0.15, 0.16), postMat);
+      post.position.set(last.x, (h + 0.15) * 0.5, last.z);
+      parent.add(post);
+    }
+  }
+
+  private getBillboardTexture(prop: EnvProp): THREE.CanvasTexture {
+    const key = `${prop.id}:${prop.text || ''}:${prop.color || ''}:${prop.textColor || ''}:${prop.imageDataUrl ? prop.imageDataUrl.slice(0, 48) + prop.imageDataUrl.length : ''}`;
+    const cached = this.billboardTexCache.get(key);
+    if (cached) return cached;
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    const drawText = () => {
+      if (prop.text) {
+        ctx.fillStyle = prop.textColor || '#ffffff';
+        ctx.font = 'bold 48px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(prop.text, 256, prop.imageDataUrl ? 212 : 128);
+      }
+    };
+    ctx.fillStyle = prop.color || '#0f172a';
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(6, 6, 500, 244);
+    drawText();
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    if (prop.imageDataUrl) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        ctx.clearRect(0, 0, 512, 256);
+        ctx.drawImage(img, 0, 0, 512, 256);
+        if (prop.text) {
+          ctx.fillStyle = 'rgba(15,23,42,0.58)';
+          ctx.fillRect(0, 180, 512, 76);
+          drawText();
+        }
+        tex.needsUpdate = true;
+      };
+      img.src = prop.imageDataUrl;
+    }
+    this.billboardTexCache.set(key, tex);
+    return tex;
+  }
+
   private buildEnvProp3D(prop: EnvProp): void {
     const g = new THREE.Group();
     g.position.set(prop.x, 0, prop.z);
     g.rotation.y = -prop.rotation;
 
+    const fenceLoop = getPropFenceLoop(prop);
+
     if (prop.type === 'grass_patch') {
-      const w = (prop.width ?? 18) * prop.scale;
-      const d = (prop.depth ?? 14) * prop.scale;
-      const mesh = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.5, 0.5, 0.06, 18),
-        new THREE.MeshStandardMaterial({ color: 0x7cb342, roughness: 0.96 }),
-      );
-      mesh.scale.set(w, 1, d);
-      mesh.position.y = 0.01;
-      mesh.receiveShadow = true;
-      g.add(mesh);
+      const pts = getPropContourLocal(prop, 0);
+      if (pts.length >= 3) {
+        const shape = new THREE.Shape();
+        shape.moveTo(pts[0].x, -pts[0].z);
+        for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i].x, -pts[i].z);
+        shape.closePath();
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.08, bevelEnabled: false });
+        geo.rotateX(-Math.PI / 2);
+        const mesh = new THREE.Mesh(
+          geo,
+          new THREE.MeshStandardMaterial({ color: prop.color || '#65a30d', roughness: 0.96 }),
+        );
+        mesh.position.y = 0.01;
+        mesh.receiveShadow = true;
+        g.add(mesh);
+      }
+      if (fenceLoop) this.addFenceLoop3D(g, fenceLoop, prop.fence!.style, prop.fence!.heightM, true, prop.fence!.color);
       this.staticGroup.add(g);
       return;
     }
 
     if (prop.type === 'billboard') {
-      const w = (prop.width ?? 8) * prop.scale;
-      const h = (prop.height ?? 3.8) * prop.scale;
+      const dims = getPropDimensions(prop);
+      const w = dims.width;
+      const h = Math.max(2.2, dims.height * 0.56);
       const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.4 });
       const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 5.2, 8), poleMat);
       postL.position.set(-w * 0.3, 2.6, 0);
       const postR = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 5.2, 8), poleMat);
       postR.position.set(w * 0.3, 2.6, 0);
-      const c = document.createElement('canvas');
-      c.width = 512; c.height = 256;
-      const ctx = c.getContext('2d')!;
-      ctx.fillStyle = prop.color || '#0f172a';
-      ctx.fillRect(0, 0, 512, 256);
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 10;
-      ctx.strokeRect(8, 8, 496, 240);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 54px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(prop.text || 'CORSIM CITY', 256, 128);
-      const tex = new THREE.CanvasTexture(c);
-      tex.colorSpace = THREE.SRGBColorSpace;
+      const tex = this.getBillboardTexture(prop);
       const board = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, 0.32),
-        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.4, emissive: this.currentMood === 'night' ? 0x38bdf8 : 0x000000, emissiveIntensity: this.currentMood === 'night' ? 0.35 : 0 }),
+        new THREE.BoxGeometry(w, h, 0.36),
+        new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: 0.4,
+          emissive: this.currentMood === 'night' ? 0x38bdf8 : 0x000000,
+          emissiveIntensity: this.currentMood === 'night' ? 0.35 : 0,
+        }),
       );
       board.position.y = 5.2 + h * 0.5;
       board.castShadow = true;
       g.add(postL, postR, board);
+      if (fenceLoop) this.addFenceLoop3D(g, fenceLoop, prop.fence!.style, prop.fence!.heightM, true, prop.fence!.color);
       this.staticGroup.add(g);
       return;
     }
 
-    if (prop.type.startsWith('building')) {
-      const w = (prop.width ?? 12) * prop.scale;
-      const d = (prop.depth ?? 10) * prop.scale;
-      const h = prop.height ?? (prop.type === 'building_low' ? 7 : prop.type === 'building_mid' ? 14 : 26);
+    if (isBuildingType(prop.type)) {
+      const meta = BUILDING_META[prop.type]!;
+      const dims = getPropDimensions(prop);
+      const w = dims.width;
+      const d = dims.depth;
+      const h = dims.height;
+      const pts = getPropContourLocal(prop, 0);
       const tex = this.facadeTextures[Math.abs(Math.round(prop.x + prop.z)) % this.facadeTextures.length];
       const mat = new THREE.MeshStandardMaterial({
-        color: prop.color || '#e2e8f0',
-        map: tex,
+        color: prop.color || meta.color,
+        map: prop.type === 'filling_station' || prop.type.startsWith('house_') ? undefined : tex,
         roughness: 0.78,
         metalness: 0.08,
         emissive: this.currentMood === 'night' ? 0x334155 : this.currentMood === 'dusk' ? 0x1e293b : 0x000000,
         emissiveIntensity: this.currentMood === 'night' ? 0.35 : this.currentMood === 'dusk' ? 0.16 : 0.0,
       });
       this.buildingMats.push(mat);
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      body.position.y = h * 0.5;
-      body.castShadow = true;
-      body.receiveShadow = true;
-      g.add(body);
-      const roof = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.96, 0.45, d * 0.96),
-        new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 }),
-      );
-      roof.position.y = h + 0.12;
-      g.add(roof);
+
+      if (prop.type === 'filling_station') {
+        // Fueling canopy on columns + fuel pumps + convenience shop
+        const canopy = new THREE.Mesh(
+          new THREE.BoxGeometry(w * 0.72, 0.75, d * 0.58),
+          new THREE.MeshStandardMaterial({ color: prop.color || meta.roofColor, roughness: 0.5 }),
+        );
+        canopy.position.set(-w * 0.1, h, d * 0.12);
+        canopy.castShadow = true;
+        g.add(canopy);
+        const colMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+        for (const cx of [-w * 0.34, w * 0.14]) {
+          for (const cz of [-d * 0.08, d * 0.32]) {
+            const col = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, h, 8), colMat);
+            col.position.set(cx, h * 0.5, cz);
+            g.add(col);
+          }
+        }
+        const shop = new THREE.Mesh(new THREE.BoxGeometry(w * 0.38, h * 0.72, d * 0.72), mat);
+        shop.position.set(w * 0.34, h * 0.36, -d * 0.1);
+        shop.castShadow = true;
+        g.add(shop);
+        const pumpMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4 });
+        for (const px of [-w * 0.2, 0]) {
+          const pump = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.8, 1.4), pumpMat);
+          pump.position.set(px, 0.9, d * 0.12);
+          g.add(pump);
+        }
+      } else if (pts.length >= 3) {
+        const shape = new THREE.Shape();
+        shape.moveTo(pts[0].x, -pts[0].z);
+        for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i].x, -pts[i].z);
+        shape.closePath();
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
+        geo.rotateX(-Math.PI / 2);
+        const body = new THREE.Mesh(geo, mat);
+        body.castShadow = true;
+        body.receiveShadow = true;
+        g.add(body);
+
+        const roofMat = new THREE.MeshStandardMaterial({ color: meta.roofColor, roughness: 0.82 });
+        if (prop.type.startsWith('house_')) {
+          const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.56, Math.min(4.2, h * 0.58), 4), roofMat);
+          roof.rotation.y = Math.PI / 4;
+          roof.position.y = h + Math.min(4.2, h * 0.58) * 0.48;
+          roof.castShadow = true;
+          g.add(roof);
+        } else {
+          const roofGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.42, bevelEnabled: false });
+          roofGeo.rotateX(-Math.PI / 2);
+          const roof = new THREE.Mesh(roofGeo, roofMat);
+          roof.position.y = h;
+          g.add(roof);
+        }
+
+        if (prop.type === 'hospital' || prop.type === 'clinic') {
+          const crossMat = new THREE.MeshBasicMaterial({ color: prop.type === 'hospital' ? 0xdc2626 : 0x16a34a });
+          const c1 = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.25, 0.9), crossMat);
+          const c2 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.25, 3.2), crossMat);
+          c1.position.y = h + 0.55;
+          c2.position.y = h + 0.55;
+          g.add(c1, c2);
+        } else if (prop.type === 'school') {
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 7, 6), new THREE.MeshStandardMaterial({ color: 0xe2e8f0 }));
+          pole.position.set(w * 0.35, 3.5, d * 0.35);
+          const flag = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.0, 0.08), new THREE.MeshBasicMaterial({ color: 0xf59e0b }));
+          flag.position.set(w * 0.35 + 0.9, 6.4, d * 0.35);
+          g.add(pole, flag);
+        }
+      }
+
+      if (fenceLoop) this.addFenceLoop3D(g, fenceLoop, prop.fence!.style, prop.fence!.heightM, true, prop.fence!.color);
       this.staticGroup.add(g);
       return;
     }
@@ -2117,6 +2348,16 @@ export class TrafficScene3D {
     const g = new THREE.Group();
     g.position.set(asset.x, 0, asset.z);
     g.rotation.y = -asset.rotation;
+
+    if (asset.type === 'fence') {
+      const len = Math.max(2, asset.length ?? 16);
+      const pts = asset.points && asset.points.length >= 2
+        ? asset.points
+        : [{ x: -len * 0.5, z: 0 }, { x: len * 0.5, z: 0 }];
+      this.addFenceLoop3D(g, pts, asset.fenceStyle ?? 'palisade', asset.height ?? 2.0, false);
+      this.staticGroup.add(g);
+      return;
+    }
 
     if (asset.type === 'signal_mast' || asset.type === 'signal_head') {
       const h = asset.type === 'signal_mast' ? (asset.height ?? 6.2) : (asset.height ?? 3.2);

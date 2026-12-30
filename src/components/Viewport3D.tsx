@@ -100,7 +100,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
   const applyPreset = (p: Camera3DPreset) => {
     setPreset(p);
-    sceneRef.current?.setCameraPreset(p);
+    sceneRef.current?.setCameraPreset(p, simRef.current);
   };
 
   const applyMood = (m: LightingMood) => {

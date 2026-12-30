@@ -45,6 +45,7 @@ import {
 import { autoConfigureRoadMedian } from '../engine/world';
 import { MAP_PROVIDER_LABELS } from '../engine/mapTiles';
 import {
+  ApproachPriority,
   ControlType,
   DriveHandedness,
   EditorTool,
@@ -134,6 +135,8 @@ interface InspectorPanelProps {
   siteDisplayMode?: SiteDisplayMode;
   onChangeSiteDisplayMode?: (mode: SiteDisplayMode) => void;
   onOpenGlobePicker?: () => void;
+  onAddSlipLane?: (roadId: string) => void;
+  onOpenCrossSection?: (roadId: string) => void;
 }
 
 const MEDIAN_OPTIONS: { value: MedianType; label: string }[] = [
@@ -201,8 +204,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   siteDisplayMode = 'off',
   onChangeSiteDisplayMode,
   onOpenGlobePicker,
+  onAddSlipLane,
+  onOpenCrossSection,
 }) => {
-  const selectedRoad = selection?.kind === 'road' ? network.roads.find((r) => r.id === selection.id) : null;
+  const isMedianSelected = selection?.kind === 'median';
+  const selectedRoad =
+    selection?.kind === 'road' || selection?.kind === 'median'
+      ? network.roads.find((r) => r.id === selection.id)
+      : null;
   const selectedNode = selection?.kind === 'node' ? network.nodes.find((n) => n.id === selection.id) : null;
   const selectedIsland = selection?.kind === 'island' ? network.islands.find((i) => i.id === selection.id) : null;
 
@@ -306,44 +315,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-slate-700">Demand Multiplier</span>
-                  <span className="font-mono-num font-semibold text-slate-900">
-                    {Math.round(network.demandMultiplier * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.25}
-                  max={2.2}
-                  step={0.05}
-                  value={network.demandMultiplier}
-                  onChange={(e) =>
-                    onUpdateNetwork((n) => ({ ...n, demandMultiplier: Number(e.target.value) }))
-                  }
-                  className="w-full"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-slate-700">Peak Hour Factor (PHF)</span>
-                  <span className="font-mono-num font-semibold text-slate-900">
-                    {network.peakHourFactor.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.65}
-                  max={1.0}
-                  step={0.01}
-                  value={network.peakHourFactor}
-                  onChange={(e) =>
-                    onUpdateNetwork((n) => ({ ...n, peakHourFactor: Number(e.target.value) }))
-                  }
-                  className="w-full"
-                />
+              <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-600">
+                Adjust Demand Multiplier, Peak Hour Factor, and 4-Step demand in the <strong>Demand</strong> tab.
               </div>
 
               {/* Standard (SADC / MUTCD), Snapping & Auto-Intersect */}
@@ -634,9 +607,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               )}
             </section>
 
-            {/* Selected Road Editor */}
+            {/* Selected Road / Median Editor */}
             {selectedRoad && (
               <section className="space-y-3 border-t border-slate-200 pt-4">
+                {isMedianSelected && (
+                  <div className="flex items-center justify-between rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-900">
+                    <span>Median Selected — Drag blue edge handles to resize</span>
+                    <button
+                      onClick={() => onUpdateRoad(selectedRoad.id, { medianType: 'none', medianWidth: 0 })}
+                      className="rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] text-rose-600 hover:bg-rose-50"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-end gap-2">
                   <label className="flex-1 space-y-1">
                     <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
@@ -663,14 +647,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <span className="text-[11px] text-slate-500">Lanes Forward</span>
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       max={4}
                       value={selectedRoad.lanesForward}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = Math.max(0, Math.min(4, Number(e.target.value)));
+                        const safeVal = val === 0 && selectedRoad.lanesBackward === 0 ? 1 : val;
                         onUpdateRoad(selectedRoad.id, {
-                          lanesForward: Math.max(1, Math.min(4, Number(e.target.value))),
-                        })
-                      }
+                          lanesForward: safeVal,
+                          oneWay:
+                            safeVal === 0
+                              ? 'backward'
+                              : selectedRoad.lanesBackward === 0
+                                ? 'forward'
+                                : 'none',
+                        });
+                      }}
                       className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
                     />
                   </label>
@@ -678,14 +670,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <span className="text-[11px] text-slate-500">Lanes Reverse</span>
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       max={4}
                       value={selectedRoad.lanesBackward}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = Math.max(0, Math.min(4, Number(e.target.value)));
+                        const safeVal = val === 0 && selectedRoad.lanesForward === 0 ? 1 : val;
                         onUpdateRoad(selectedRoad.id, {
-                          lanesBackward: Math.max(1, Math.min(4, Number(e.target.value))),
-                        })
-                      }
+                          lanesBackward: safeVal,
+                          oneWay:
+                            safeVal === 0
+                              ? 'forward'
+                              : selectedRoad.lanesForward === 0
+                                ? 'backward'
+                                : 'none',
+                        });
+                      }}
                       className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
                     />
                   </label>
@@ -892,18 +892,31 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   {selectedRoad.medianType !== 'none' && (
                     <>
                       <div className="space-y-1">
-                        <div className="flex justify-between text-[11px]">
+                        <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-600">Median Width</span>
-                          <span className="font-mono-num text-slate-900">
-                            {selectedRoad.medianWidth.toFixed(1)} m
-                          </span>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0.4}
+                              max={15.0}
+                              step={0.1}
+                              value={Number(selectedRoad.medianWidth.toFixed(1))}
+                              onChange={(e) =>
+                                onUpdateRoad(selectedRoad.id, {
+                                  medianWidth: Math.max(0.4, Math.min(15.0, Number(e.target.value) || 0.4)),
+                                })
+                              }
+                              className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[11px] text-slate-900"
+                            />
+                            <span className="text-[10px] text-slate-500">m</span>
+                          </div>
                         </div>
                         <input
                           type="range"
-                          min={0.5}
-                          max={5.0}
+                          min={0.4}
+                          max={15.0}
                           step={0.1}
-                          value={selectedRoad.medianWidth}
+                          value={Math.min(15.0, selectedRoad.medianWidth)}
                           onChange={(e) =>
                             onUpdateRoad(selectedRoad.id, { medianWidth: Number(e.target.value) })
                           }
@@ -921,9 +934,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           <input
                             type="range"
                             min={0.4}
-                            max={4.0}
+                            max={7.5}
                             step={0.2}
-                            value={selectedRoad.medianEndRadius ?? 1.0}
+                            value={Math.min(7.5, selectedRoad.medianEndRadius ?? 1.0)}
                             onChange={(e) =>
                               onUpdateRoad(selectedRoad.id, {
                                 medianEndRadius: Number(e.target.value),
@@ -1725,7 +1738,61 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   >
                     Turn Bay Bonus
                   </button>
+                  {onAddSlipLane && (
+                    <button
+                      onClick={() => onAddSlipLane(selectedRoad.id)}
+                      className="rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-900 hover:bg-sky-100"
+                    >
+                      + Slip Lane (Island)
+                    </button>
+                  )}
+                  {onOpenCrossSection && (
+                    <button
+                      onClick={() => onOpenCrossSection(selectedRoad.id)}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-100"
+                    >
+                      Cross-Section
+                    </button>
+                  )}
                 </div>
+
+                {selectedRoad.slipLaneSide && selectedRoad.slipLaneSide !== 'none' && (
+                  <div className="grid grid-cols-2 gap-2 rounded-lg border border-sky-200 bg-sky-50/70 p-2">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-sky-800">Slip Lane Side</span>
+                      <select
+                        value={selectedRoad.slipLaneSide}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, {
+                            slipLaneSide: e.target.value as SideOption,
+                          })
+                        }
+                        className="w-full rounded border border-sky-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      >
+                        <option value="none">None</option>
+                        <option value="left">Outer Left</option>
+                        <option value="right">Outer Right</option>
+                        <option value="both">Both Edges</option>
+                      </select>
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-sky-800">Slip Length (m)</span>
+                      <input
+                        type="number"
+                        min={8}
+                        max={60}
+                        step={2}
+                        value={selectedRoad.slipLaneLengthM ?? 22}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, {
+                            slipLaneLengthM: Math.max(8, Number(e.target.value)),
+                          })
+                        }
+                        className="font-mono-num w-full rounded border border-sky-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      />
+                    </label>
+                  </div>
+                )}
 
                 {/* Curve / Splice Alignment (Manual & Automatic) */}
                 {(() => {
@@ -1965,6 +2032,56 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     ))}
                   </select>
                 </label>
+
+                {(selectedNode.controlType === 'yield' ||
+                  selectedNode.controlType === 'twsc' ||
+                  selectedNode.controlType === 'awsc') && (() => {
+                  const touching = network.roads.filter(
+                    (r) => r.fromNodeId === selectedNode.id || r.toNodeId === selectedNode.id,
+                  );
+                  if (touching.length === 0) return null;
+                  return (
+                    <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+                      <div className="text-[11px] font-semibold text-amber-900">
+                        Approach Priorities
+                      </div>
+                      <div className="space-y-1">
+                        {touching.map((r) => {
+                          const cur =
+                            selectedNode.legPriorities?.[r.id] ??
+                            (selectedNode.controlType === 'awsc'
+                              ? 'stop'
+                              : selectedNode.controlType === 'yield'
+                                ? 'yield'
+                                : 'major');
+                          return (
+                            <div key={r.id} className="flex items-center justify-between gap-2 text-[10px]">
+                              <span className="truncate font-medium text-slate-800">{r.name}</span>
+                              <select
+                                value={cur}
+                                onChange={(e) =>
+                                  onUpdateNode(selectedNode.id, {
+                                    legPriorities: {
+                                      ...(selectedNode.legPriorities || {}),
+                                      [r.id]: e.target.value as ApproachPriority,
+                                    },
+                                  })
+                                }
+                                className="rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-medium"
+                              >
+                                <option value="major">Major (Priority)</option>
+                                <option value="free">Free Flow</option>
+                                <option value="yield">Yield (R2)</option>
+                                <option value="stop">Stop (R1)</option>
+                                <option value="minor">Minor</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {selectedNode.controlType === 'roundabout' && (
                   <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">

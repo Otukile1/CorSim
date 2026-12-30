@@ -52,18 +52,19 @@ export function getNodeClearance(node: IntersectionNode, network: TrafficNetwork
     const circLanes = node.roundaboutLanes ?? 2;
     return inner + circLanes * 3.8 + 4.5;
   }
-  let maxHalf = 7.5;
+  let maxHalf = 4.2;
   for (const r of network.roads) {
     if (r.fromNodeId === node.id || r.toNodeId === node.id) {
       const mHalf = r.medianType === 'none' ? 0 : (r.medianWidth || 0.4) * 0.5;
-      const w =
-        Math.max(r.lanesForward, r.lanesBackward) * r.laneWidth +
-        mHalf +
-        r.shoulderWidth;
+      const isOneWaySingle = r.lanesBackward === 0 || r.lanesForward === 0;
+      const activeLanes = Math.max(r.lanesForward, r.lanesBackward);
+      const w = isOneWaySingle
+        ? activeLanes * r.laneWidth * 0.5 + r.shoulderWidth
+        : activeLanes * r.laneWidth + mHalf + r.shoulderWidth;
       if (w > maxHalf) maxHalf = w;
     }
   }
-  return maxHalf + 3.2;
+  return maxHalf + 3.0;
 }
 
 /**
@@ -230,10 +231,16 @@ export function buildRoadGeometryMap(network: TrafficNetwork): Map<string, RoadG
     const trimFrom = Math.min(length * 0.36, getNodeClearance(fromNode, network));
     const trimTo = Math.min(length * 0.36, getNodeClearance(toNode, network));
     const usableLength = Math.max(4, length - trimFrom - trimTo);
-    const medianHalf = road.medianType === 'none' ? 0 : Math.max(0.15, road.medianWidth * 0.5);
-    const forwardWidth = getRoadLaneLayout(road, 'forward').totalWidth;
-    const backwardWidth = getRoadLaneLayout(road, 'backward').totalWidth;
-    const halfWidthTotal = Math.max(forwardWidth, backwardWidth) + medianHalf + road.shoulderWidth;
+    const medianHalf =
+      road.medianType === 'none' || road.lanesForward === 0 || road.lanesBackward === 0
+        ? 0
+        : Math.max(0.15, road.medianWidth * 0.5);
+    const forwardWidth = road.lanesForward > 0 ? getRoadLaneLayout(road, 'forward').totalWidth : 0;
+    const backwardWidth = road.lanesBackward > 0 ? getRoadLaneLayout(road, 'backward').totalWidth : 0;
+    const isOneWaySingle = road.lanesForward === 0 || road.lanesBackward === 0;
+    const halfWidthTotal = isOneWaySingle
+      ? Math.max(forwardWidth, backwardWidth) * 0.5 + road.shoulderWidth
+      : Math.max(forwardWidth, backwardWidth) + medianHalf + road.shoulderWidth;
 
     map.set(road.id, {
       road,
@@ -267,6 +274,25 @@ export function buildRoadGeometryMap(network: TrafficNetwork): Map<string, RoadG
 }
 
 /**
+ * Computes lateral offset from road centerline given distance from the inner edge
+ * of a direction's carriageway. Centers single-direction (one-way) roads cleanly on the centerline.
+ */
+export function roadLaneLat(
+  geom: RoadGeometry,
+  direction: 'forward' | 'backward',
+  distFromInner: number,
+): number {
+  const { medianHalf, sideSign, forwardWidth, backwardWidth, road } = geom;
+  if (road.lanesForward === 0 || road.lanesBackward === 0) {
+    const activeW = direction === 'forward' ? forwardWidth : backwardWidth;
+    // Center the one-way carriageway around 0; inner edge is at -activeW/2
+    return sideSign * (direction === 'forward' ? 1 : -1) * (distFromInner - activeW * 0.5);
+  }
+  const dirSign = direction === 'forward' ? 1 : -1;
+  return sideSign * dirSign * (medianHalf + distFromInner);
+}
+
+/**
  * Lateral offset from road centerline for a given travel direction & lane index.
  */
 export function getLaneLateralOffset(
@@ -275,12 +301,10 @@ export function getLaneLateralOffset(
   laneIndex: number,
   extraOffset = 0,
 ): number {
-  const { medianHalf, sideSign, road } = geom;
-  const layout = getRoadLaneLayout(road, direction);
+  const layout = getRoadLaneLayout(geom.road, direction);
+  if (layout.entries.length === 0) return extraOffset;
   const clampedLane = Math.max(0, Math.min(layout.entries.length - 1, laneIndex));
-  const distFromCenter = medianHalf + layout.entries[clampedLane].centerFromMedian;
-  const dirSign = direction === 'forward' ? 1 : -1;
-  return sideSign * dirSign * distFromCenter + extraOffset;
+  return roadLaneLat(geom, direction, layout.entries[clampedLane].centerFromMedian) + extraOffset;
 }
 
 /**
@@ -556,6 +580,7 @@ export function getLaneAllowedMovements(
   handedness: DriveHandedness,
 ): TurnMovement[] {
   const count = direction === 'forward' ? road.lanesForward : road.lanesBackward;
+  if (count <= 0) return [];
   const clamped = Math.max(0, Math.min(count - 1, laneIndex));
   const custom =
     direction === 'forward'
@@ -835,4 +860,243 @@ export function computeBellMouthContour(
 
   return { points, corners, legEnds };
 }
+
+export interface BusStopSnapResult {
+  snapped: boolean;
+  roadId?: string;
+  side?: 1 | -1;
+  x: number;
+  z: number;
+  rotation: number;
+}
+
+/**
+ * Computes the exact outer carriageway edge distance from road centerline on side `s` (+1 right of from->to, -1 left).
+ * Accounts for asymmetric lane counts, medians, shoulders, and one-way roads.
+ */
+export function getRoadOuterEdgeDistance(
+  geom: RoadGeometry,
+  side: 1 | -1,
+): number {
+  const { road, medianHalf, forwardWidth, backwardWidth, sideSign, halfWidthTotal } = geom;
+  if (road.lanesForward === 0 || road.lanesBackward === 0) {
+    return halfWidthTotal;
+  }
+  const isForwardSide = side === sideSign;
+  const sideCarriageway = isForwardSide ? forwardWidth : backwardWidth;
+  return medianHalf + sideCarriageway + (road.shoulderWidth ?? 0);
+}
+
+/**
+ * Precisely snaps a bus stop bay flush to the outer edge of the nearest road
+ * on the right side of travel with its shelter/passengers oriented outward onto the verge.
+ */
+export function snapBusStopToRoad(
+  wx: number,
+  wz: number,
+  geoms: Map<string, RoadGeometry>,
+  bayWidth = 3.4,
+  bayLength = 16,
+  maxSnapDist = 20,
+): BusStopSnapResult {
+  let bestRoad: RoadGeometry | null = null;
+  let bestAlong = 0;
+  let bestEdgeDist = Infinity;
+  let bestSide: 1 | -1 = 1;
+  let bestSample: RoadSample | null = null;
+
+  for (const g of geoms.values()) {
+    const info = distanceToRoad(g, wx, wz);
+    const sp = sampleRoadAt(g, info.along);
+    const signedLat = (wx - sp.x) * sp.rx + (wz - sp.z) * sp.rz;
+
+    // Pick side: one-way roads default to the right side of their active travel direction;
+    // two-way roads snap to whichever curb the cursor is on (+1 right of from->to if centered).
+    let side: 1 | -1;
+    if (g.road.lanesForward > 0 && g.road.lanesBackward === 0) {
+      side = Math.abs(signedLat) > g.halfWidthTotal + 3 && signedLat < 0 ? -1 : 1;
+    } else if (g.road.lanesBackward > 0 && g.road.lanesForward === 0) {
+      side = Math.abs(signedLat) > g.halfWidthTotal + 3 && signedLat > 0 ? 1 : -1;
+    } else {
+      side = signedLat >= -0.25 ? 1 : -1;
+    }
+
+    const outerEdge = getRoadOuterEdgeDistance(g, side);
+    const distFromEdge = Math.abs(Math.abs(signedLat) - outerEdge);
+    // Allow generous snap distance from centerline too so clicking on the road snaps cleanly to the curb
+    const effectiveDist = Math.abs(signedLat) <= outerEdge + bayWidth ? distFromEdge * 0.5 : distFromEdge;
+
+    if (effectiveDist < bestEdgeDist && Math.abs(signedLat) <= outerEdge + maxSnapDist) {
+      bestEdgeDist = effectiveDist;
+      bestRoad = g;
+      bestAlong = info.along;
+      bestSide = side;
+      bestSample = sp;
+    }
+  }
+
+  if (!bestRoad || !bestSample) {
+    return { snapped: false, x: wx, z: wz, rotation: 0 };
+  }
+
+  const halfLen = Math.max(1, bayLength * 0.5);
+  const minD = bestRoad.trimFrom + halfLen + 0.4;
+  const maxD = bestRoad.length - bestRoad.trimTo - halfLen - 0.4;
+  const clampedAlong =
+    maxD >= minD
+      ? Math.max(minD, Math.min(maxD, bestAlong))
+      : Math.max(0, Math.min(bestRoad.length, (bestRoad.trimFrom + bestRoad.length - bestRoad.trimTo) * 0.5));
+
+  const sp = sampleRoadAt(bestRoad, clampedAlong);
+  const outerEdge = getRoadOuterEdgeDistance(bestRoad, bestSide);
+  // Bay center offset places inner bay edge (-bayW/2 local Z) flush against exact outerEdge line
+  const centerLat = bestSide * (outerEdge + bayWidth * 0.5);
+
+  return {
+    snapped: true,
+    roadId: bestRoad.road.id,
+    side: bestSide,
+    x: sp.x + sp.rx * centerLat,
+    z: sp.z + sp.rz * centerLat,
+    // rotation = heading on +1 side (shelter at +Z => +normal outward verge)
+    // rotation = heading + PI on -1 side (shelter at +Z => -normal outward verge)
+    rotation: bestSide === 1 ? sp.heading : sp.heading + Math.PI,
+  };
+}
+
+export interface LaneConnector {
+  id: string;
+  nodeId: string;
+  fromRoadId: string;
+  fromDir: 'forward' | 'backward';
+  fromLane: number;
+  toRoadId: string;
+  toDir: 'forward' | 'backward';
+  toLane: number;
+  turn: TurnMovement;
+  p0: Vec2;
+  p1: Vec2;
+  p2: Vec2;
+  p3: Vec2;
+}
+
+/**
+ * Computes exact lane-to-lane cubic Bezier connectors for an intersection or 2-road join node.
+ * Start points snap directly to inbound stopline centers (accounting for stopLineOffset),
+ * and end points snap directly to outbound lane mouths using exact road geometry & lane widths.
+ */
+export function computeNodeConnectors(
+  node: IntersectionNode,
+  geoms: Map<string, RoadGeometry>,
+  handedness: DriveHandedness,
+): LaneConnector[] {
+  const legs = Array.from(geoms.values()).filter(
+    (g) => g.fromNode.id === node.id || g.toNode.id === node.id,
+  );
+  if (legs.length < 2) return [];
+
+  const isTwoLegJoin = legs.length === 2;
+  const connectors: LaneConnector[] = [];
+
+  for (const inG of legs) {
+    const isTo = inG.toNode.id === node.id;
+    const inDir: 'forward' | 'backward' = isTo ? 'forward' : 'backward';
+    const inLanes = inDir === 'forward' ? inG.road.lanesForward : inG.road.lanesBackward;
+    if (inLanes <= 0) continue;
+
+    const actualInUsable = Math.max(0.5, inG.length - inG.trimFrom - inG.trimTo);
+    const stopSetback = Math.max(
+      0,
+      isTo ? (inG.road.stopLineOffsetTo ?? 0) : (inG.road.stopLineOffsetFrom ?? 0),
+    );
+    const sIn = Math.max(0, actualInUsable - Math.min(actualInUsable - 0.1, isTwoLegJoin ? 0 : 0.35 + stopSetback));
+    const inSampleEnd = sampleRoadAt(
+      inG,
+      inDir === 'forward' ? inG.trimFrom + sIn : inG.length - inG.trimTo - sIn,
+    );
+    const inHeading = inDir === 'forward' ? inSampleEnd.heading : inSampleEnd.heading + Math.PI;
+
+    // Collect valid outbound road legs (excluding U-turn back onto same road)
+    const outLegs: { geom: RoadGeometry; dir: 'forward' | 'backward'; lanes: number; turn: TurnMovement; heading: number }[] = [];
+    for (const outG of legs) {
+      if (outG.road.id === inG.road.id) continue;
+      const outDir: 'forward' | 'backward' = outG.fromNode.id === node.id ? 'forward' : 'backward';
+      const outLanes = outDir === 'forward' ? outG.road.lanesForward : outG.road.lanesBackward;
+      if (outLanes <= 0) continue;
+      const outSampleStart = sampleRoadAt(
+        outG,
+        outDir === 'forward' ? outG.trimFrom : outG.length - outG.trimTo,
+      );
+      const outHeading = outDir === 'forward' ? outSampleStart.heading : outSampleStart.heading + Math.PI;
+      outLegs.push({
+        geom: outG,
+        dir: outDir,
+        lanes: outLanes,
+        turn: classifyTurn(inHeading, outHeading, handedness),
+        heading: outHeading,
+      });
+    }
+    if (outLegs.length === 0) continue;
+
+    for (let inL = 0; inL < inLanes; inL++) {
+      const startPos = roadLaneToWorld(inG, inDir, inL, sIn);
+      const allowed = getLaneAllowedMovements(inG.road, inDir, inL, handedness);
+      const matchingOut = isTwoLegJoin
+        ? outLegs
+        : outLegs.filter((o) => allowed.includes(o.turn));
+      const targets = matchingOut.length > 0 ? matchingOut : outLegs;
+
+      for (const out of targets) {
+        const outL = Math.min(out.lanes - 1, inL);
+        const endPos = roadLaneToWorld(out.geom, out.dir, outL, 0);
+        const p0 = { x: startPos.x, z: startPos.z };
+        const p3 = { x: endPos.x, z: endPos.z };
+
+        let p1: Vec2;
+        let p2: Vec2;
+        if (node.controlType === 'roundabout') {
+          const rCirc = (node.roundaboutRadius ?? 11.5) + (node.roundaboutLanes ?? 2) * 1.9;
+          const a0 = Math.atan2(p0.z - node.z, p0.x - node.x);
+          const a3 = Math.atan2(p3.z - node.z, p3.x - node.x);
+          let delta = a3 - a0;
+          if (handedness === 'LHD') {
+            while (delta <= 0.25) delta += Math.PI * 2;
+          } else {
+            while (delta >= -0.25) delta -= Math.PI * 2;
+          }
+          const a1 = a0 + delta * 0.34;
+          const a2 = a0 + delta * 0.67;
+          const boost = 1.0 + Math.abs(delta) * 0.14;
+          p1 = { x: node.x + Math.cos(a1) * rCirc * boost, z: node.z + Math.sin(a1) * rCirc * boost };
+          p2 = { x: node.x + Math.cos(a2) * rCirc * boost, z: node.z + Math.sin(a2) * rCirc * boost };
+        } else {
+          const chordDist = Math.hypot(p3.x - p0.x, p3.z - p0.z);
+          const pull = Math.max(1.5, chordDist * 0.42);
+          p1 = { x: p0.x + Math.cos(startPos.heading) * pull, z: p0.z + Math.sin(startPos.heading) * pull };
+          p2 = { x: p3.x - Math.cos(endPos.heading) * pull, z: p3.z - Math.sin(endPos.heading) * pull };
+        }
+
+        connectors.push({
+          id: `${node.id}:${inG.road.id}:${inDir}:${inL}->${out.geom.road.id}:${out.dir}:${outL}`,
+          nodeId: node.id,
+          fromRoadId: inG.road.id,
+          fromDir: inDir,
+          fromLane: inL,
+          toRoadId: out.geom.road.id,
+          toDir: out.dir,
+          toLane: outL,
+          turn: out.turn,
+          p0,
+          p1,
+          p2,
+          p3,
+        });
+      }
+    }
+  }
+
+  return connectors;
+}
+
+
 
