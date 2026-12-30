@@ -12,7 +12,19 @@ import {
   Signpost,
 } from 'lucide-react';
 import { Camera2D, render2DScene } from '../engine/canvas2d';
-import { computeNodeConnectors, distanceToRoad, sampleRoadAt, snapBusStopToRoad } from '../engine/geometry';
+import {
+  computeNodeConnectors,
+  distanceToRoad,
+  getBusBayShapePoints,
+  getRoadLocalPointWorld,
+  getRoadOuterEdgeDistance,
+  getRoadsideFacilityBands,
+  getRoadsideFacilityRange,
+  getSlipLanePoints,
+  getTrafficIslandShapePoints,
+  sampleRoadAt,
+  snapBusStopToRoad,
+} from '../engine/geometry';
 import { getPropDimensions, isBuildingType, isResizablePropType } from '../engine/propShapes';
 import { snapWorldPoint } from '../engine/analysis';
 import { TrafficSimulation } from '../engine/simulation';
@@ -76,6 +88,7 @@ interface Viewport2DProps {
     toNodeId: string,
     customName?: string,
     splicePoints?: { x: number; z: number }[],
+    suppressAutoIntersect?: boolean,
   ) => void;
   onAddIsland: (x: number, z: number) => void;
   onAddSlipLane?: (roadId: string) => void;
@@ -197,12 +210,18 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       | 'road_lane_width'
       | 'road_bike_width'
       | 'road_sidewalk_width'
+      | 'road_bike_start'
+      | 'road_bike_end'
+      | 'road_sidewalk_start'
+      | 'road_sidewalk_end'
+      | 'slip_pt'
       | 'river_vertex'
       | 'river_width'
       | 'river_rotate'
       | 'stopline'
       | 'multi'
       | 'road'
+      | 'road_draw'
       | 'connector_pt'
       | 'island_pt'
       | 'median_pt'
@@ -210,6 +229,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     id?: string;
     spliceIndex?: number;
     handleIdx?: number;
+    facilitySide?: 1 | -1;
     stopEnd?: 'from' | 'to';
     startX: number;
     startY: number;
@@ -219,6 +239,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     origZ: number;
     origW?: number;
     origD?: number;
+    didDrag?: boolean;
     origAngle?: number;
     origPts?: { x: number; z: number }[];
     origNodeRot?: { nodes: Record<string, { x: number; z: number }>; splices: Record<string, { x: number; z: number }[]> };
@@ -479,6 +500,11 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       | 'road_lane_width'
       | 'road_bike_width'
       | 'road_sidewalk_width'
+      | 'road_bike_start'
+      | 'road_bike_end'
+      | 'road_sidewalk_start'
+      | 'road_sidewalk_end'
+      | 'slip_pt'
       | 'road_rotate'
       | 'island_length'
       | 'island_width'
@@ -499,6 +525,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       | 'asset_pt';
     id: string;
     index?: number;
+    side?: 1 | -1;
   } | null => {
     const sim = simRef.current;
     const px = 1 / Math.max(0.05, camRef.current.zoom);
@@ -554,37 +581,65 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             }
           }
           if (selection.kind === 'road') {
-            const outer = g.halfWidthTotal;
-            const bikeW = g.road.bikeLaneEnabled ? Math.max(0.8, g.road.bikeLaneWidth ?? 1.5) : 0;
-            const swW = g.road.sidewalksEnabled ? Math.max(1.0, g.road.sidewalkWidth ?? 1.8) : 0;
+            if (g.road.slipLaneSide && g.road.slipLaneSide !== 'none') {
+              const slipSides: (1 | -1)[] =
+                g.road.slipLaneSide === 'both'
+                  ? [-1, 1]
+                  : [g.road.slipLaneSide === 'right' ? 1 : -1];
+              for (const side of slipSides) {
+                const points = getSlipLanePoints(g);
+                for (let index = 0; index < points.length; index++) {
+                  const p = getRoadLocalPointWorld(g, points[index], side);
+                  if (Math.hypot(wx - p.x, wz - p.z) <= hitR) {
+                    return { mode: 'slip_pt', id: g.road.id, index, side };
+                  }
+                }
+              }
+            }
             // Road rotation knob extending past outer edge on +1 normal
             if (onRotateRoad) {
-              const stemTip = outer + bikeW + swW + Math.max(3.2, px * 15);
+              const maxFacility = Math.max(
+                getRoadOuterEdgeDistance(g, 1),
+                ...getRoadsideFacilityBands(g, 1).map((band) => band.outer),
+              );
+              const stemTip = maxFacility + Math.max(3.2, px * 15);
               if (Math.hypot(wx - (mid.x + mid.rx * stemTip), wz - (mid.z + mid.rz * stemTip)) <= hitR) {
                 return { mode: 'road_rotate', id: g.road.id };
               }
             }
-            for (const sgn of [-1, 1]) {
-              if (swW > 0) {
-                const swSide = g.road.sidewalkSide ?? 'both';
-                if (swSide === 'both' || (swSide === 'right' && sgn === 1) || (swSide === 'left' && sgn === -1)) {
-                  const d = outer + bikeW + swW;
-                  if (Math.hypot(wx - (mid.x + mid.rx * d * sgn), wz - (mid.z + mid.rz * d * sgn)) <= hitR) {
-                    return { mode: 'road_sidewalk_width', id: g.road.id };
-                  }
-                }
-              }
-              if (bikeW > 0) {
-                const bkSide = g.road.bikeLaneSide ?? 'both';
-                if (bkSide === 'both' || (bkSide === 'right' && sgn === 1) || (bkSide === 'left' && sgn === -1)) {
-                  const d = outer + bikeW;
-                  if (Math.hypot(wx - (mid.x + mid.rx * d * sgn), wz - (mid.z + mid.rz * d * sgn)) <= hitR) {
-                    return { mode: 'road_bike_width', id: g.road.id };
-                  }
-                }
-              }
+            for (const sgn of [-1, 1] as const) {
+              const outer = getRoadOuterEdgeDistance(g, sgn);
               if (Math.hypot(wx - (mid.x + mid.rx * outer * sgn), wz - (mid.z + mid.rz * outer * sgn)) <= hitR) {
                 return { mode: 'road_lane_width', id: g.road.id };
+              }
+              for (const band of getRoadsideFacilityBands(g, sgn)) {
+                if (band.facility !== 'bike' && band.facility !== 'sidewalk') continue;
+                const facility = band.facility;
+                const range = getRoadsideFacilityRange(g, facility);
+                const lateral = (band.inner + band.outer) * 0.5 * sgn;
+                if (range.endD > range.startD + 0.1) {
+                  for (const [distance, endpoint] of [[range.startD, 'start'], [range.endD, 'end']] as const) {
+                    const p = sampleRoadAt(g, distance);
+                    if (Math.hypot(wx - (p.x + p.rx * lateral), wz - (p.z + p.rz * lateral)) <= hitR) {
+                      return {
+                        mode: facility === 'bike'
+                          ? endpoint === 'start' ? 'road_bike_start' : 'road_bike_end'
+                          : endpoint === 'start' ? 'road_sidewalk_start' : 'road_sidewalk_end',
+                        id: g.road.id,
+                        side: sgn,
+                      };
+                    }
+                  }
+                }
+                const hx = mid.x + mid.rx * band.outer * sgn;
+                const hz = mid.z + mid.rz * band.outer * sgn;
+                if (Math.hypot(wx - hx, wz - hz) <= hitR) {
+                  return {
+                    mode: facility === 'bike' ? 'road_bike_width' : 'road_sidewalk_width',
+                    id: g.road.id,
+                    side: sgn,
+                  };
+                }
               }
             }
           }
@@ -602,12 +657,11 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         const lz = (wx - isl.x) * sin + (wz - isl.z) * cos;
         const hl = isl.length * 0.5;
         const hw = isl.width * 0.5;
-        if (isl.points && isl.points.length >= 3) {
-          for (let i = 0; i < isl.points.length; i++) {
-            if (Math.hypot(lx - isl.points[i].x, lz - isl.points[i].z) <= hitR) {
+        const editPoints = isl.points && isl.points.length >= 3 ? isl.points : getTrafficIslandShapePoints(isl);
+        for (let i = 0; i < editPoints.length; i++) {
+            if (Math.hypot(lx - editPoints[i].x, lz - editPoints[i].z) <= hitR) {
               return { mode: 'island_pt', id: isl.id, index: i };
             }
-          }
         }
         if (Math.hypot(lx - (hl + 2.2), lz) <= hitR) return { mode: 'island_rotate', id: isl.id };
         if (Math.hypot(lx - hl, lz) <= hitR || Math.hypot(lx + hl, lz) <= hitR) return { mode: 'island_length', id: isl.id };
@@ -623,20 +677,30 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         const sin = Math.sin(-a.rotation);
         const lx = (wx - a.x) * cos - (wz - a.z) * sin;
         const lz = (wx - a.x) * sin + (wz - a.z) * cos;
-        if (a.points && a.points.length >= 3) {
-          for (let i = 0; i < a.points.length; i++) {
-            if (Math.hypot(lx - a.points[i].x, lz - a.points[i].z) <= hitR) {
+        const points =
+          a.points && a.points.length >= 3
+            ? a.points
+            : a.type === 'bus_stop'
+              ? getBusBayShapePoints(a.length ?? 16, a.width ?? 3.4)
+              : null;
+        if (points) {
+          for (let i = 0; i < points.length; i++) {
+            if (Math.hypot(lx - points[i].x, lz - points[i].z) <= hitR) {
               return { mode: 'asset_pt', id: a.id, index: i };
             }
           }
         }
-        if (a.type === 'fence' || a.type === 'guardrail' || a.type === 'bus_stop' || a.type === 'parking_bay') {
-          const hl = (a.length ?? (a.type === 'fence' || a.type === 'bus_stop' ? 16 : 12)) * 0.5;
-          const hw = (a.type === 'bus_stop' || a.type === 'parking_bay' ? a.width ?? 3.4 : 1.4) * 0.5;
+        if (a.type === 'bus_stop') {
+          const hl = (a.length ?? 16) * 0.5;
+          const rotX = hl + Math.max(2.4, px * 13);
+          if (Math.hypot(lx - rotX, lz) <= hitR) return { mode: 'asset_rotate', id: a.id };
+        } else if (a.type === 'fence' || a.type === 'guardrail' || a.type === 'parking_bay') {
+          const hl = (a.length ?? (a.type === 'fence' ? 16 : 12)) * 0.5;
+          const hw = (a.type === 'parking_bay' ? a.width ?? 3.4 : 1.4) * 0.5;
           const rotX = hl + Math.max(2.4, px * 13);
           if (Math.hypot(lx - rotX, lz) <= hitR) return { mode: 'asset_rotate', id: a.id };
           if (Math.hypot(lx - hl, lz) <= hitR || Math.hypot(lx + hl, lz) <= hitR) return { mode: 'asset_length', id: a.id };
-          if ((a.type === 'bus_stop' || a.type === 'parking_bay') && (Math.hypot(lx, lz - hw) <= hitR || Math.hypot(lx, lz + hw) <= hitR)) {
+          if (a.type === 'parking_bay' && (Math.hypot(lx, lz - hw) <= hitR || Math.hypot(lx, lz + hw) <= hitR)) {
             return { mode: 'asset_width', id: a.id };
           }
         } else {
@@ -842,11 +906,15 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         }
         const hitNode = findHit(w.x, w.z);
         if (hitNode?.kind === 'node' && hitNode.id !== roadDraftFromId) {
-          onConnectRoad(roadDraftFromId, hitNode.id, newRoadName, pts);
+          onConnectRoad(roadDraftFromId, hitNode.id, newRoadName, pts, e.ctrlKey);
+        } else if (hitNode?.kind === 'road') {
+          const snapped = snapWorldPoint(w.x, w.z, simRef.current.network, simRef.current.geoms);
+          const endId = onAddNode(snapped.x, snapped.z);
+          onConnectRoad(roadDraftFromId, endId, newRoadName, pts, e.ctrlKey);
         } else if (startNode && Math.hypot(endPt.x - startNode.x, endPt.z - startNode.z) >= 4) {
           const snapped = snapWorldPoint(endPt.x, endPt.z, simRef.current.network, simRef.current.geoms);
           const endId = onAddNode(snapped.x, snapped.z);
-          onConnectRoad(roadDraftFromId, endId, newRoadName, midPts);
+          onConnectRoad(roadDraftFromId, endId, newRoadName, midPts, e.ctrlKey);
         }
         setRoadDraftFromId(null);
         setRoadDraftSplicePoints([]);
@@ -1007,6 +1075,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           mode: ch.mode,
           id: ch.id,
           handleIdx: ch.index,
+          facilitySide: ch.side,
           startX: e.clientX,
           startY: e.clientY,
           lastWx: w.x,
@@ -1112,17 +1181,35 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     if (activeTool === 'road') {
       const snapped = snapWorldPoint(w.x, w.z, simRef.current.network, simRef.current.geoms);
       if (!roadDraftFromId) {
+        let startId: string;
         if (hit?.kind === 'node') {
-          setRoadDraftFromId(hit.id);
+          startId = hit.id;
         } else {
-          const id = onAddNode(snapped.x, snapped.z);
-          setRoadDraftFromId(id);
+          startId = onAddNode(snapped.x, snapped.z);
         }
+        setRoadDraftFromId(startId);
         setRoadDraftSplicePoints([]);
+        dragRef.current = {
+          active: true,
+          mode: 'road_draw',
+          id: startId,
+          startX: e.clientX,
+          startY: e.clientY,
+          lastWx: w.x,
+          lastWz: w.z,
+          origX: snapped.x,
+          origZ: snapped.z,
+          didDrag: false,
+        };
       } else {
         // Clicking an existing node finishes the road immediately with accumulated splice points
         if (hit?.kind === 'node' && hit.id !== roadDraftFromId) {
-          onConnectRoad(roadDraftFromId, hit.id, newRoadName, roadDraftSplicePoints);
+          onConnectRoad(roadDraftFromId, hit.id, newRoadName, roadDraftSplicePoints, e.ctrlKey);
+          setRoadDraftFromId(null);
+          setRoadDraftSplicePoints([]);
+        } else if (hit?.kind === 'road') {
+          const endId = onAddNode(snapped.x, snapped.z);
+          onConnectRoad(roadDraftFromId, endId, newRoadName, roadDraftSplicePoints, e.ctrlKey);
           setRoadDraftFromId(null);
           setRoadDraftSplicePoints([]);
         } else {
@@ -1212,6 +1299,10 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     if (dragRef.current.active) {
       const dx = e.clientX - dragRef.current.startX;
       const dy = e.clientY - dragRef.current.startY;
+      if (dragRef.current.mode === 'road_draw') {
+        if (Math.hypot(dx, dy) > 4) dragRef.current.didDrag = true;
+        return;
+      }
       if (dragRef.current.mode === 'pan') {
         camRef.current.x = dragRef.current.origX - dx / camRef.current.zoom;
         camRef.current.z = dragRef.current.origZ - dy / camRef.current.zoom;
@@ -1327,18 +1418,67 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         }
       } else if (dragRef.current.mode === 'road_bike_width' && dragRef.current.id && onUpdateRoad) {
         const g = simRef.current.geoms.get(dragRef.current.id);
-        if (g) {
+        const side = dragRef.current.facilitySide;
+        if (g && side) {
           const info = distanceToRoad(g, w.x, w.z);
-          const nextW = Math.max(0.8, Math.min(4.0, Math.round((info.dist - g.halfWidthTotal) * 10) / 10));
+          const point = sampleRoadAt(g, info.along);
+          const signedLat = ((w.x - point.x) * point.rx + (w.z - point.z) * point.rz) * side;
+          const band = getRoadsideFacilityBands(g, side).find((entry) => entry.facility === 'bike');
+          if (!band) return;
+          const nextW = Math.max(0.8, Math.min(4.0, Math.round((signedLat - band.inner) * 10) / 10));
           onUpdateRoad(g.road.id, { bikeLaneWidth: nextW, bikeLaneEnabled: true });
         }
       } else if (dragRef.current.mode === 'road_sidewalk_width' && dragRef.current.id && onUpdateRoad) {
         const g = simRef.current.geoms.get(dragRef.current.id);
-        if (g) {
+        const side = dragRef.current.facilitySide;
+        if (g && side) {
           const info = distanceToRoad(g, w.x, w.z);
-          const bikeW = g.road.bikeLaneEnabled ? Math.max(0.8, g.road.bikeLaneWidth ?? 1.5) : 0;
-          const nextW = Math.max(1.0, Math.min(6.0, Math.round((info.dist - g.halfWidthTotal - bikeW) * 10) / 10));
+          const point = sampleRoadAt(g, info.along);
+          const signedLat = ((w.x - point.x) * point.rx + (w.z - point.z) * point.rz) * side;
+          const band = getRoadsideFacilityBands(g, side).find((entry) => entry.facility === 'sidewalk');
+          if (!band) return;
+          const nextW = Math.max(1.0, Math.min(6.0, Math.round((signedLat - band.inner) * 10) / 10));
           onUpdateRoad(g.road.id, { sidewalkWidth: nextW, sidewalksEnabled: true });
+        }
+      } else if (
+        ['road_bike_start', 'road_bike_end', 'road_sidewalk_start', 'road_sidewalk_end'].includes(dragRef.current.mode) &&
+        dragRef.current.id &&
+        onUpdateRoad
+      ) {
+        const g = simRef.current.geoms.get(dragRef.current.id);
+        if (g) {
+          const facility = dragRef.current.mode.startsWith('road_bike') ? 'bike' : 'sidewalk';
+          const endpoint = dragRef.current.mode.endsWith('start') ? 'start' : 'end';
+          const range = getRoadsideFacilityRange(g, facility);
+          const usableSpan = Math.max(0, g.length - g.trimFrom - g.trimTo);
+          const startOffset = range.startD - g.trimFrom;
+          const endOffset = g.length - g.trimTo - range.endD;
+          const along = distanceToRoad(g, w.x, w.z).along;
+          const patch =
+            facility === 'bike'
+              ? endpoint === 'start'
+                ? {
+                    bikeLaneStartOffsetM: Math.max(0, Math.min(usableSpan - endOffset - 1, along - g.trimFrom)),
+                    bikeLaneEndOffsetM: endOffset,
+                    bikeLaneLengthM: undefined,
+                  }
+                : {
+                    bikeLaneStartOffsetM: startOffset,
+                    bikeLaneEndOffsetM: Math.max(0, Math.min(usableSpan - startOffset - 1, g.length - g.trimTo - along)),
+                    bikeLaneLengthM: undefined,
+                  }
+              : endpoint === 'start'
+                ? {
+                    sidewalkStartOffsetM: Math.max(0, Math.min(usableSpan - endOffset - 1, along - g.trimFrom)),
+                    sidewalkEndOffsetM: endOffset,
+                    sidewalkLengthM: undefined,
+                  }
+                : {
+                    sidewalkStartOffsetM: startOffset,
+                    sidewalkEndOffsetM: Math.max(0, Math.min(usableSpan - startOffset - 1, g.length - g.trimTo - along)),
+                    sidewalkLengthM: undefined,
+                  };
+          onUpdateRoad(g.road.id, patch);
         }
       } else if (dragRef.current.mode === 'island_length' && dragRef.current.id && onUpdateIsland) {
         const isl = simRef.current.network.islands.find((i) => i.id === dragRef.current.id);
@@ -1441,17 +1581,41 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           onUpdateRiver(rv.id, { width: Math.max(3, Math.min(45, Math.round(dist * 2 * 2) / 2)) });
         }
       } else if (dragRef.current.mode === 'river_rotate' && dragRef.current.id && onUpdateRiver && dragRef.current.origPts && dragRef.current.origAngle !== undefined) {
-        let delta = Math.atan2(w.z - dragRef.current.origZ, w.x - dragRef.current.origX) - dragRef.current.origAngle;
-        if (e.shiftKey) delta = Math.round(delta / (Math.PI / 12)) * (Math.PI / 12);
-        const c = Math.cos(delta);
-        const s = Math.sin(delta);
-        const cx = dragRef.current.origX;
-        const cz = dragRef.current.origZ;
-        const nextPts = dragRef.current.origPts.map((pt) => ({
-          x: Math.round((cx + (pt.x - cx) * c - (pt.z - cz) * s) * 2) / 2,
-          z: Math.round((cz + (pt.x - cx) * s + (pt.z - cz) * c) * 2) / 2,
-        }));
-        onUpdateRiver(rv.id, { points: nextPts });
+        const rv = (simRef.current.network.rivers || []).find((river) => river.id === dragRef.current.id);
+        if (rv) {
+          let delta = Math.atan2(w.z - dragRef.current.origZ, w.x - dragRef.current.origX) - dragRef.current.origAngle;
+          if (e.shiftKey) delta = Math.round(delta / (Math.PI / 12)) * (Math.PI / 12);
+          const c = Math.cos(delta);
+          const s = Math.sin(delta);
+          const cx = dragRef.current.origX;
+          const cz = dragRef.current.origZ;
+          const nextPts = dragRef.current.origPts.map((pt) => ({
+            x: Math.round((cx + (pt.x - cx) * c - (pt.z - cz) * s) * 2) / 2,
+            z: Math.round((cz + (pt.x - cx) * s + (pt.z - cz) * c) * 2) / 2,
+          }));
+          onUpdateRiver(rv.id, { points: nextPts });
+        }
+      } else if (
+        dragRef.current.mode === 'slip_pt' &&
+        dragRef.current.id &&
+        dragRef.current.handleIdx !== undefined &&
+        dragRef.current.facilitySide &&
+        onUpdateRoad
+      ) {
+        const g = simRef.current.geoms.get(dragRef.current.id);
+        if (g) {
+          const side = dragRef.current.facilitySide;
+          const along = distanceToRoad(g, w.x, w.z).along;
+          const point = sampleRoadAt(g, along);
+          const signedLat = (w.x - point.x) * point.rx + (w.z - point.z) * point.rz;
+          const offset = Math.max(0, side * signedLat - getRoadOuterEdgeDistance(g, side));
+          const points = getSlipLanePoints(g).map((item, index) =>
+            index === dragRef.current.handleIdx
+              ? { x: Math.round(along * 2) / 2, z: Math.round(offset * 2) / 2 }
+              : item,
+          );
+          onUpdateRoad(g.road.id, { slipLanePoints: points });
+        }
       } else if (dragRef.current.mode === 'road' && dragRef.current.id && onMoveRoad) {
         const dWx = w.x - dragRef.current.lastWx;
         const dWz = w.z - dragRef.current.lastWz;
@@ -1478,13 +1642,20 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         }
       } else if (dragRef.current.mode === 'island_pt' && dragRef.current.id && dragRef.current.handleIdx !== undefined && onUpdateIsland) {
         const isl = simRef.current.network.islands.find((i) => i.id === dragRef.current.id);
-        if (isl && isl.points) {
+        if (isl) {
           const cos = Math.cos(-isl.rotation);
           const sin = Math.sin(-isl.rotation);
           const lx = Math.round(((w.x - isl.x) * cos - (w.z - isl.z) * sin) * 2) / 2;
           const lz = Math.round(((w.x - isl.x) * sin + (w.z - isl.z) * cos) * 2) / 2;
-          const nextPts = isl.points.map((pt, i) => (i === dragRef.current.handleIdx ? { x: lx, z: lz } : pt));
-          onUpdateIsland(isl.id, { points: nextPts });
+          const points = isl.points && isl.points.length >= 3 ? isl.points : getTrafficIslandShapePoints(isl);
+          const nextPts = points.map((pt, i) => (i === dragRef.current.handleIdx ? { x: lx, z: lz } : pt));
+          const xs = nextPts.map((point) => point.x);
+          const zs = nextPts.map((point) => point.z);
+          onUpdateIsland(isl.id, {
+            points: nextPts,
+            length: Math.max(2, Math.max(...xs) - Math.min(...xs)),
+            width: Math.max(1, Math.max(...zs) - Math.min(...zs)),
+          });
         }
       } else if (dragRef.current.mode === 'median_pt' && dragRef.current.id && dragRef.current.handleIdx !== undefined && onUpdateRoad) {
         const g = simRef.current.geoms.get(dragRef.current.id);
@@ -1497,13 +1668,27 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         }
       } else if (dragRef.current.mode === 'asset_pt' && dragRef.current.id && dragRef.current.handleIdx !== undefined && onUpdateAsset) {
         const a = (simRef.current.network.assets || []).find((x) => x.id === dragRef.current.id);
-        if (a && a.points) {
+        if (a && (a.points || a.type === 'bus_stop')) {
           const cos = Math.cos(-a.rotation);
           const sin = Math.sin(-a.rotation);
           const lx = Math.round(((w.x - a.x) * cos - (w.z - a.z) * sin) * 2) / 2;
           const lz = Math.round(((w.x - a.x) * sin + (w.z - a.z) * cos) * 2) / 2;
-          const nextPts = a.points.map((pt, i) => (i === dragRef.current.handleIdx ? { x: lx, z: lz } : pt));
-          onUpdateAsset(a.id, { points: nextPts });
+          const points =
+            a.points && a.points.length >= 3
+              ? a.points
+              : getBusBayShapePoints(a.length ?? 16, a.width ?? 3.4);
+          const nextPts = points.map((pt, i) => (i === dragRef.current.handleIdx ? { x: lx, z: lz } : pt));
+          if (a.type === 'bus_stop') {
+            const xs = nextPts.map((pt) => pt.x);
+            const zs = nextPts.map((pt) => pt.z);
+            onUpdateAsset(a.id, {
+              points: nextPts,
+              length: Math.max(3, Math.max(...xs) - Math.min(...xs)),
+              width: Math.max(1, Math.max(...zs) - Math.min(...zs)),
+            });
+          } else {
+            onUpdateAsset(a.id, { points: nextPts });
+          }
         }
       } else if (dragRef.current.mode === 'road_label' && dragRef.current.id && onUpdateRoad) {
         onUpdateRoad(dragRef.current.id, {
@@ -1521,7 +1706,26 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     setHoverNodeId(hit?.kind === 'node' ? hit.id : null);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragRef.current.active && dragRef.current.mode === 'road_draw') {
+      const startId = dragRef.current.id;
+      const startX = dragRef.current.origX;
+      const startZ = dragRef.current.origZ;
+      if (startId && dragRef.current.didDrag) {
+        const w = screenToWorld(e.clientX, e.clientY);
+        const snapped = snapWorldPoint(w.x, w.z, simRef.current.network, simRef.current.geoms);
+        if (Math.hypot(snapped.x - startX, snapped.z - startZ) >= 4) {
+          const hit = findHit(w.x, w.z);
+          const endId =
+            hit?.kind === 'node' && hit.id !== startId
+              ? hit.id
+              : onAddNode(snapped.x, snapped.z);
+          onConnectRoad(startId, endId, newRoadName, undefined, e.ctrlKey);
+          setRoadDraftFromId(null);
+          setRoadDraftSplicePoints([]);
+        }
+      }
+    }
     dragRef.current.active = false;
   };
 
@@ -1602,8 +1806,8 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           <span className="text-slate-300">|</span>
           <span className="text-[11px] text-slate-600">
             {roadDraftFromId
-              ? `${roadDraftSplicePoints.length} pt(s) · Left-click adds bend · Right-click finishes road`
-              : 'Left-click start · Each click adds bend · Right-click ends'}
+              ? `${roadDraftSplicePoints.length} pt(s) · Drag to draw · Click adds bend · Ctrl skips auto-intersections · Right-click finishes`
+              : 'Drag to draw a road · Click nodes or roads to connect · Ctrl skips auto-intersections'}
           </span>
         </div>
       )}
@@ -2077,7 +2281,9 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
                           const hw = (assetObj.width ?? 3.4) * 0.5;
                           const base = assetObj.points && assetObj.points.length >= 3
                             ? [...assetObj.points]
-                            : [{ x: -hl, z: -hw }, { x: hl, z: -hw }, { x: hl, z: hw }, { x: -hl, z: hw }];
+                            : assetObj.type === 'bus_stop'
+                              ? getBusBayShapePoints(assetObj.length ?? 16, assetObj.width ?? 3.4)
+                              : [{ x: -hl, z: -hw }, { x: hl, z: -hw }, { x: hl, z: hw }, { x: -hl, z: hw }];
                           base.push({ x: lx, z: lz });
                           onUpdateAsset?.(assetObj.id, { points: base });
                         }

@@ -1,4 +1,15 @@
-import { DriveHandedness, IntersectionNode, RoadSegment, TrafficNetwork, TurnMovement } from '../types/traffic';
+import {
+  DriveHandedness,
+  IntersectionNode,
+  LaneMarkingStyle,
+  RoadSegment,
+  RoadsideFacilityOrder,
+  RoadsideFacilityPosition,
+  StreetAsset,
+  TrafficIsland,
+  TrafficNetwork,
+  TurnMovement,
+} from '../types/traffic';
 import { getRoadLaneLayout } from './world';
 
 export interface Vec2 {
@@ -43,6 +54,297 @@ export interface RoadGeometry {
   isCurved: boolean;
   controlPoints: Vec2[]; // [fromNode, ...splicePoints, toNode]
   samples: RoadSample[];
+}
+
+export interface BusBayDetour {
+  side: 1 | -1;
+  start: number;
+  bayStart: number;
+  bayEnd: number;
+  end: number;
+  offset: number;
+}
+
+export interface LaneMarkingLine {
+  offset: number;
+  dashed: boolean;
+}
+
+export interface RoadsideFacilityBand {
+  facility: 'bike' | 'sidewalk' | 'shoulder';
+  inner: number;
+  outer: number;
+  position: RoadsideFacilityPosition;
+}
+
+export interface RoadsideFacilityRange {
+  startD: number;
+  endD: number;
+}
+
+export function getBusBayShapePoints(length = 16, width = 3.4): Vec2[] {
+  const halfLength = Math.max(2, length) * 0.5;
+  const halfWidth = Math.max(1, width) * 0.5;
+  const taperLength = Math.min(halfLength * 0.6, Math.max(2.5, width * 1.1));
+  return [
+    { x: -halfLength, z: -halfWidth },
+    { x: -halfLength + taperLength, z: halfWidth },
+    { x: halfLength - taperLength, z: halfWidth },
+    { x: halfLength, z: -halfWidth },
+  ];
+}
+
+export function getLaneMarkingLines(style: LaneMarkingStyle): LaneMarkingLine[] {
+  switch (style) {
+    case 'solid':
+      return [{ offset: 0, dashed: false }];
+    case 'double_solid':
+      return [
+        { offset: -0.18, dashed: false },
+        { offset: 0.18, dashed: false },
+      ];
+    case 'double_solid_broken':
+      return [
+        { offset: -0.24, dashed: false },
+        { offset: 0, dashed: true },
+        { offset: 0.24, dashed: false },
+      ];
+    case 'broken':
+    default:
+      return [{ offset: 0, dashed: true }];
+  }
+}
+
+function isMedianSide(road: RoadSegment): boolean {
+  return road.lanesForward > 0 && road.lanesBackward > 0 && road.medianType !== 'none';
+}
+
+function hasSide(side: 'left' | 'right', option: RoadSegment['sidewalkSide']): boolean {
+  return option === 'both' || option === side;
+}
+
+function getFacilityOrder(road: RoadSegment): RoadsideFacilityOrder {
+  return road.roadsideFacilityOrder ?? 'bike_sidewalk';
+}
+
+function getInnerRoadsideFacilityWidth(road: RoadSegment, side: 1 | -1): number {
+  if (!isMedianSide(road)) return 0;
+  const sideName = side === 1 ? 'right' : 'left';
+  const facilities = getFacilityOrder(road) === 'bike_sidewalk' ? ['bike', 'sidewalk'] as const : ['sidewalk', 'bike'] as const;
+  let width = road.shoulderPosition === 'median' ? Math.max(0, road.shoulderWidth ?? 0) : 0;
+  for (const facility of facilities) {
+    if (facility === 'bike' && road.bikeLaneEnabled && road.bikeLanePosition === 'median' && hasSide(sideName, road.bikeLaneSide ?? (road.bikeLaneBothSides !== false ? 'both' : 'right'))) {
+      width += Math.max(0, road.bikeLaneOffsetM ?? 0) + Math.max(1, road.bikeLaneWidth ?? 1.5);
+    }
+    if (facility === 'sidewalk' && road.sidewalksEnabled && road.sidewalkPosition === 'median' && hasSide(sideName, road.sidewalkSide ?? 'both')) {
+      width += Math.max(0, road.sidewalkOffsetM ?? 0) + Math.max(0.8, road.sidewalkWidth ?? 1.8);
+    }
+  }
+  return width;
+}
+
+export function getRoadsideFacilityBands(
+  geom: RoadGeometry,
+  side: 1 | -1,
+): RoadsideFacilityBand[] {
+  const { road, medianHalf } = geom;
+  const sideName = side === 1 ? 'right' : 'left';
+  const medianAvailable = isMedianSide(road);
+  const bands: RoadsideFacilityBand[] = [];
+  const facilities = getFacilityOrder(road) === 'bike_sidewalk' ? ['bike', 'sidewalk'] as const : ['sidewalk', 'bike'] as const;
+
+  let innerCursor = medianHalf;
+  if (medianAvailable && road.shoulderPosition === 'median' && (road.shoulderWidth ?? 0) > 0) {
+    const outer = innerCursor + road.shoulderWidth;
+    bands.push({ facility: 'shoulder', inner: innerCursor, outer, position: 'median' });
+    innerCursor = outer;
+  }
+  for (const facility of facilities) {
+    const isBike = facility === 'bike';
+    const enabled = isBike ? road.bikeLaneEnabled : road.sidewalksEnabled;
+    const selectedSide = isBike
+      ? road.bikeLaneSide ?? (road.bikeLaneBothSides !== false ? 'both' : 'right')
+      : road.sidewalkSide ?? 'both';
+    const position = isBike ? road.bikeLanePosition ?? 'outside' : road.sidewalkPosition ?? 'outside';
+    if (!enabled || !hasSide(sideName, selectedSide) || position !== 'median' || !medianAvailable) continue;
+    const width = isBike ? Math.max(1, road.bikeLaneWidth ?? 1.5) : Math.max(0.8, road.sidewalkWidth ?? 1.8);
+    const offset = isBike ? Math.max(0, road.bikeLaneOffsetM ?? 0) : Math.max(0, road.sidewalkOffsetM ?? 0);
+    innerCursor += offset;
+    const outer = innerCursor + width;
+    bands.push({ facility, inner: innerCursor, outer, position: 'median' });
+    innerCursor = outer;
+  }
+
+  let outerCursor = Math.max(getRoadOuterEdgeDistance(geom, side), geom.halfWidthTotal);
+  for (const facility of facilities) {
+    const isBike = facility === 'bike';
+    const enabled = isBike ? road.bikeLaneEnabled : road.sidewalksEnabled;
+    const selectedSide = isBike
+      ? road.bikeLaneSide ?? (road.bikeLaneBothSides !== false ? 'both' : 'right')
+      : road.sidewalkSide ?? 'both';
+    const position = isBike ? road.bikeLanePosition ?? 'outside' : road.sidewalkPosition ?? 'outside';
+    if (!enabled || !hasSide(sideName, selectedSide) || (position === 'median' && medianAvailable)) continue;
+    const width = isBike ? Math.max(1, road.bikeLaneWidth ?? 1.5) : Math.max(0.8, road.sidewalkWidth ?? 1.8);
+    const offset = isBike ? Math.max(0, road.bikeLaneOffsetM ?? 0) : Math.max(0, road.sidewalkOffsetM ?? 0);
+    outerCursor += offset;
+    const outer = outerCursor + width;
+    bands.push({ facility, inner: outerCursor, outer, position: 'outside' });
+    outerCursor = outer;
+  }
+  const shoulderIsInner = road.shoulderPosition === 'median' && medianAvailable;
+  if (!shoulderIsInner && (road.shoulderWidth ?? 0) > 0) {
+    const outer = Math.max(getRoadOuterEdgeDistance(geom, side), geom.halfWidthTotal);
+    bands.push({
+      facility: 'shoulder',
+      inner: outer - road.shoulderWidth,
+      outer,
+      position: 'outside',
+    });
+  }
+  bands.sort((a, b) => a.inner - b.inner);
+  return bands;
+}
+
+export function getRoadsideFacilityRange(
+  geom: RoadGeometry,
+  facility: 'sidewalk' | 'bike',
+): RoadsideFacilityRange {
+  const { road, length, trimFrom, trimTo } = geom;
+  const usableSpan = Math.max(0, length - trimFrom - trimTo);
+  const startOffset = facility === 'bike' ? road.bikeLaneStartOffsetM : road.sidewalkStartOffsetM;
+  const endOffset = facility === 'bike' ? road.bikeLaneEndOffsetM : road.sidewalkEndOffsetM;
+  const legacyLength = facility === 'bike' ? road.bikeLaneLengthM : road.sidewalkLengthM;
+  const start = Math.max(0, Math.min(usableSpan, startOffset ?? 0));
+  const end = Math.max(0, Math.min(usableSpan, endOffset ?? (
+    startOffset === undefined && endOffset === undefined && legacyLength !== undefined
+      ? Math.max(0, usableSpan - legacyLength)
+      : 0
+  )));
+  return { startD: trimFrom + start, endD: length - trimTo - end };
+}
+
+export function getSlipLaneShapePoints(geom: RoadGeometry): Vec2[] {
+  const { length, trimFrom, trimTo, road } = geom;
+  const endD = length - trimTo;
+  const slipLength = Math.max(8, Math.min(endD - trimFrom, road.slipLaneLengthM ?? 22));
+  const startD = Math.max(trimFrom, endD - slipLength);
+  const taper = Math.min(slipLength * 0.6, Math.max(4, slipLength * 0.25));
+  const width = Math.max(3.2, road.laneWidth ?? 3.5);
+  return [
+    { x: startD, z: 0 },
+    { x: endD, z: 0 },
+    { x: endD, z: width },
+    { x: Math.min(endD, startD + taper), z: width },
+  ];
+}
+
+export function getSlipLanePoints(geom: RoadGeometry): Vec2[] {
+  const points = geom.road.slipLanePoints;
+  return points && points.length >= 3 ? points : getSlipLaneShapePoints(geom);
+}
+
+export function getRoadLocalPointWorld(
+  geom: RoadGeometry,
+  point: Vec2,
+  side: 1 | -1,
+): Vec2 {
+  const sample = sampleRoadAt(geom, Math.max(0, Math.min(geom.length, point.x)));
+  const lateral = side * (getRoadOuterEdgeDistance(geom, side) + point.z);
+  return {
+    x: sample.x + sample.rx * lateral,
+    z: sample.z + sample.rz * lateral,
+  };
+}
+
+export function getTrafficIslandShapePoints(island: TrafficIsland): Vec2[] {
+  const halfLength = Math.max(1, island.length * 0.5);
+  const halfWidth = Math.max(0.5, island.width * 0.5);
+  if (island.shape === 'triangle') {
+    return [
+      { x: halfLength, z: 0 },
+      { x: 0, z: -halfWidth },
+      { x: -halfLength, z: -halfWidth * 0.65 },
+      { x: -halfLength, z: halfWidth * 0.65 },
+      { x: 0, z: halfWidth },
+    ];
+  }
+  if (island.shape === 'teardrop') {
+    return [
+      { x: halfLength, z: 0 },
+      { x: halfLength * 0.2, z: -halfWidth },
+      { x: -halfLength * 0.45, z: -halfWidth * 0.55 },
+      { x: -halfLength, z: 0 },
+      { x: -halfLength * 0.45, z: halfWidth * 0.55 },
+      { x: halfLength * 0.2, z: halfWidth },
+    ];
+  }
+  const count = island.shape === 'rect' ? 4 : 16;
+  return Array.from({ length: count }, (_, index) => {
+    const angle = (index / count) * Math.PI * 2;
+    return {
+      x: Math.cos(angle) * halfLength,
+      z: Math.sin(angle) * halfWidth,
+    };
+  });
+}
+
+export function getBusBayDetours(geom: RoadGeometry, assets: StreetAsset[]): BusBayDetour[] {
+  return assets
+    .filter((asset) => asset.type === 'bus_stop' && asset.mergedWithRoad && asset.roadId === geom.road.id)
+    .map((asset) => {
+      const info = distanceToRoad(geom, asset.x, asset.z);
+      const sample = sampleRoadAt(geom, info.along);
+      const lateral = (asset.x - sample.x) * sample.rx + (asset.z - sample.z) * sample.rz;
+      const points =
+        asset.points && asset.points.length >= 3
+          ? asset.points
+          : getBusBayShapePoints(asset.length ?? 14, asset.width ?? 3.3);
+      const worldPoints = points.map((point) => ({
+        x: asset.x + Math.cos(asset.rotation) * point.x - Math.sin(asset.rotation) * point.z,
+        z: asset.z + Math.sin(asset.rotation) * point.x + Math.cos(asset.rotation) * point.z,
+      }));
+      const pointStations = worldPoints.map((point) => distanceToRoad(geom, point.x, point.z).along);
+      const bayStart = Math.min(...pointStations);
+      const bayEnd = Math.max(...pointStations);
+      const taper = Math.min(6, Math.max(3, (bayEnd - bayStart) * 0.2));
+      const side: 1 | -1 = lateral >= 0 ? 1 : -1;
+      const farthestLateral = Math.max(
+        ...worldPoints.map(
+          (point) => side * ((point.x - sample.x) * sample.rx + (point.z - sample.z) * sample.rz),
+        ),
+      );
+      return {
+        side,
+        start: Math.max(geom.trimFrom, bayStart - taper),
+        bayStart,
+        bayEnd,
+        end: Math.min(geom.length - geom.trimTo, bayEnd + taper),
+        offset: Math.max(0, farthestLateral - getRoadOuterEdgeDistance(geom, side)) + 0.35,
+      };
+    })
+    .filter((detour) => detour.start < detour.end);
+}
+
+export function getBusBayDetourOffset(
+  detours: BusBayDetour[],
+  side: 1 | -1,
+  distance: number,
+): number {
+  let offset = 0;
+  for (const detour of detours) {
+    if (detour.side !== side) continue;
+    if (distance < detour.start || distance > detour.end) continue;
+    if (distance < detour.bayStart) {
+      const span = Math.max(0.01, detour.bayStart - detour.start);
+      offset += detour.offset * ((distance - detour.start) / span);
+    } else if (distance > detour.bayEnd) {
+      const span = Math.max(0.01, detour.end - detour.bayEnd);
+      offset += detour.offset * ((detour.end - distance) / span);
+    } else {
+      offset += detour.offset;
+    }
+  }
+  return offset;
 }
 
 export function getNodeClearance(node: IntersectionNode, network: TrafficNetwork): number {
@@ -238,9 +540,16 @@ export function buildRoadGeometryMap(network: TrafficNetwork): Map<string, RoadG
     const forwardWidth = road.lanesForward > 0 ? getRoadLaneLayout(road, 'forward').totalWidth : 0;
     const backwardWidth = road.lanesBackward > 0 ? getRoadLaneLayout(road, 'backward').totalWidth : 0;
     const isOneWaySingle = road.lanesForward === 0 || road.lanesBackward === 0;
-    const halfWidthTotal = isOneWaySingle
-      ? Math.max(forwardWidth, backwardWidth) * 0.5 + road.shoulderWidth
-      : Math.max(forwardWidth, backwardWidth) + medianHalf + road.shoulderWidth;
+    const getSideRoadWidth = (side: 1 | -1) => {
+      const directionWidth = side === sideSign ? forwardWidth : backwardWidth;
+      const innerFacilities = getInnerRoadsideFacilityWidth(road, side);
+      const shoulderIsInner = road.shoulderPosition === 'median' && isMedianSide(road);
+      const outerShoulder = shoulderIsInner ? 0 : Math.max(0, road.shoulderWidth ?? 0);
+      return isOneWaySingle
+        ? Math.max(forwardWidth, backwardWidth) * 0.5 + outerShoulder
+        : medianHalf + innerFacilities + directionWidth + outerShoulder;
+    };
+    const halfWidthTotal = Math.max(getSideRoadWidth(-1), getSideRoadWidth(1));
 
     map.set(road.id, {
       road,
@@ -289,7 +598,8 @@ export function roadLaneLat(
     return sideSign * (direction === 'forward' ? 1 : -1) * (distFromInner - activeW * 0.5);
   }
   const dirSign = direction === 'forward' ? 1 : -1;
-  return sideSign * dirSign * (medianHalf + distFromInner);
+  const side = (sideSign * dirSign) as 1 | -1;
+  return sideSign * dirSign * (medianHalf + getInnerRoadsideFacilityWidth(road, side) + distFromInner);
 }
 
 /**
@@ -884,7 +1194,10 @@ export function getRoadOuterEdgeDistance(
   }
   const isForwardSide = side === sideSign;
   const sideCarriageway = isForwardSide ? forwardWidth : backwardWidth;
-  return medianHalf + sideCarriageway + (road.shoulderWidth ?? 0);
+  const innerFacilities = getInnerRoadsideFacilityWidth(road, side);
+  const shoulderIsInner = road.shoulderPosition === 'median' && isMedianSide(road);
+  const outerShoulder = shoulderIsInner ? 0 : Math.max(0, road.shoulderWidth ?? 0);
+  return medianHalf + innerFacilities + sideCarriageway + outerShoulder;
 }
 
 /**

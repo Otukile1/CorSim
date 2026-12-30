@@ -46,7 +46,14 @@ import {
   LOS_COLORS,
   NETWORK_PRESETS,
 } from './data/presets';
-import { buildRoadGeometryMap, insertSplicePointOrdered, snapBusStopToRoad } from './engine/geometry';
+import {
+  buildRoadGeometryMap,
+  distanceToRoad,
+  getBusBayShapePoints,
+  getRoadOuterEdgeDistance,
+  insertSplicePointOrdered,
+  snapBusStopToRoad,
+} from './engine/geometry';
 import { optimizeSignalPlanWebster } from './engine/hcm';
 import { detectAndSplitCrossings } from './engine/analysis';
 import { downloadKML, downloadKMZ } from './engine/kmlExport';
@@ -402,7 +409,14 @@ export default function App() {
   const handleUpdateRoad = useCallback((roadId: string, patch: Partial<RoadSegment>) => {
     setNetwork((prev) => ({
       ...prev,
-      roads: prev.roads.map((r) => (r.id === roadId ? { ...r, ...patch } : r)),
+      roads: prev.roads.map((r) => {
+        if (r.id !== roadId) return r;
+        const next = { ...r, ...patch };
+        if ('slipLaneLengthM' in patch && !('slipLanePoints' in patch)) {
+          next.slipLanePoints = undefined;
+        }
+        return next;
+      }),
     }));
   }, []);
 
@@ -493,7 +507,17 @@ export default function App() {
   const handleUpdateIsland = useCallback((islandId: string, patch: Partial<TrafficIsland>) => {
     setNetwork((prev) => ({
       ...prev,
-      islands: prev.islands.map((i) => (i.id === islandId ? { ...i, ...patch } : i)),
+      islands: prev.islands.map((i) => {
+        if (i.id !== islandId) return i;
+        const next = { ...i, ...patch };
+        if ('shape' in patch && !('points' in patch)) next.points = undefined;
+        else if (i.points && !('points' in patch) && ('length' in patch || 'width' in patch)) {
+          const scaleX = next.length / Math.max(0.1, i.length);
+          const scaleZ = next.width / Math.max(0.1, i.width);
+          next.points = i.points.map((point) => ({ x: point.x * scaleX, z: point.z * scaleZ }));
+        }
+        return next;
+      }),
     }));
   }, []);
 
@@ -529,6 +553,7 @@ export default function App() {
       toNodeId: string,
       customName?: string,
       splicePoints?: { x: number; z: number }[],
+      suppressAutoIntersect = false,
     ) => {
       setNetwork((prev) => {
         const exists = prev.roads.some(
@@ -546,6 +571,8 @@ export default function App() {
           lanesBackward: 0,
           oneWay: 'forward',
           laneWidth: 3.5,
+          laneDividerStyle: 'broken',
+          centerLineStyle: 'broken',
           speedLimitKmh: 50,
           shoulderWidth: 0.6,
           medianType: 'none',
@@ -567,8 +594,72 @@ export default function App() {
           gradePercent: 0,
           splicePoints: splicePoints && splicePoints.length > 0 ? splicePoints : undefined,
         };
-        const nextNet: TrafficNetwork = { ...prev, roads: [...prev.roads, newRoad] };
-        if (prev.autoIntersect !== false) {
+        let roads = [...prev.roads];
+        const junctionNodeIds = new Set<string>();
+        const stamp = Date.now().toString(36);
+        for (const nodeId of new Set([fromNodeId, toNodeId])) {
+          const node = prev.nodes.find((n) => n.id === nodeId);
+          if (!node) continue;
+          const geoms = buildRoadGeometryMap({ ...prev, roads });
+          let closest:
+            | { roadId: string; along: number; distance: number; length: number; trimFrom: number; trimTo: number }
+            | undefined;
+          for (const geom of geoms.values()) {
+            if (geom.road.fromNodeId === nodeId || geom.road.toNodeId === nodeId) continue;
+            const hit = distanceToRoad(geom, node.x, node.z);
+            if (
+              hit.dist <= 2.5 &&
+              hit.along > Math.max(4, geom.trimFrom + 2) &&
+              hit.along < geom.length - Math.max(4, geom.trimTo + 2) &&
+              (!closest || hit.dist < closest.distance)
+            ) {
+              closest = {
+                roadId: geom.road.id,
+                along: hit.along,
+                distance: hit.dist,
+                length: geom.length,
+                trimFrom: geom.trimFrom,
+                trimTo: geom.trimTo,
+              };
+            }
+          }
+          const split = closest;
+          if (!split) continue;
+          const geom = geoms.get(split.roadId);
+          if (!geom) continue;
+          const oldRoad = geom.road;
+          const beforeSplices = (oldRoad.splicePoints || []).filter(
+            (pt) => distanceToRoad(geom, pt.x, pt.z).along < split.along,
+          );
+          const afterSplices = (oldRoad.splicePoints || []).filter(
+            (pt) => distanceToRoad(geom, pt.x, pt.z).along >= split.along,
+          );
+          roads = roads.filter((road) => road.id !== oldRoad.id);
+          roads.push(
+            {
+              ...oldRoad,
+              id: `${oldRoad.id}_t${stamp}_a`,
+              toNodeId: nodeId,
+              splicePoints: beforeSplices.length ? beforeSplices : undefined,
+              hasCrosswalkTo: true,
+            },
+            {
+              ...oldRoad,
+              id: `${oldRoad.id}_t${stamp}_b`,
+              fromNodeId: nodeId,
+              splicePoints: afterSplices.length ? afterSplices : undefined,
+              hasCrosswalkFrom: true,
+            },
+          );
+          junctionNodeIds.add(nodeId);
+        }
+        const nodes = prev.nodes.map((node) =>
+          junctionNodeIds.has(node.id) && node.controlType === 'external'
+            ? { ...node, controlType: 'awsc' as const }
+            : node,
+        );
+        const nextNet: TrafficNetwork = { ...prev, nodes, roads: [...roads, newRoad] };
+        if (prev.autoIntersect !== false && !suppressAutoIntersect) {
           return detectAndSplitCrossings(nextNet).network;
         }
         return nextNet;
@@ -611,7 +702,7 @@ export default function App() {
             const rz = ux;
             const sign = side === 'right' ? 1 : -1;
             const backDist = Math.min(len * 0.45, geom.trimTo + 7.5);
-            const latDist = geom.halfWidthTotal + 0.95;
+            const latDist = getRoadOuterEdgeDistance(geom, sign) + 0.95;
             nextIslands = [
               ...prev.islands,
               {
@@ -861,6 +952,7 @@ export default function App() {
                   : undefined,
           fenceStyle: type === 'fence' ? 'palisade' : undefined,
           width: type === 'bus_stop' ? 3.4 : undefined,
+          points: type === 'bus_stop' ? getBusBayShapePoints(16, 3.4) : undefined,
           waitingCount: type === 'bus_stop' ? 3 : undefined,
           mergedWithRoad: type === 'bus_stop' ? true : undefined,
           height:

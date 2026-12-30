@@ -2,11 +2,21 @@ import { LOS_COLORS } from '../data/presets';
 import {
   computeBellMouthContour,
   computeNodeConnectors,
+  getBusBayDetourOffset,
+  getBusBayShapePoints,
+  getBusBayDetours,
   getLaneAllowedMovements,
+  getLaneMarkingLines,
   getLaneArrowCode,
   getLaneLateralOffset,
   getNodeClearance,
   getRoadSliceSamples,
+  getRoadOuterEdgeDistance,
+  getRoadLocalPointWorld,
+  getSlipLanePoints,
+  getRoadsideFacilityBands,
+  getRoadsideFacilityRange,
+  getTrafficIslandShapePoints,
   LaneArrowCode,
   RoadGeometry,
   roadLaneLat,
@@ -155,7 +165,12 @@ export function render2DScene(
 
   // 3. Road sidewalk / shoulder apron (underlayer)
   for (const geom of geoms.values()) {
-    drawRoadApron(ctx, geom, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id);
+    drawRoadApron(
+      ctx,
+      geom,
+      opts.selection?.kind === 'road' && opts.selection.id === geom.road.id,
+      network.assets || [],
+    );
   }
 
   // 4. Intersection asphalt pads (squares / roundabouts)
@@ -549,22 +564,65 @@ function strokeRoadCurveLine(
   ctx.stroke();
 }
 
-function drawRoadApron(ctx: CanvasRenderingContext2D, geom: RoadGeometry, isSelected: boolean): void {
-  const { road, trimFrom, trimTo, length, halfWidthTotal } = geom;
+function drawRoadApron(
+  ctx: CanvasRenderingContext2D,
+  geom: RoadGeometry,
+  isSelected: boolean,
+  assets: StreetAsset[],
+): void {
+  const { road, length, halfWidthTotal } = geom;
   const swSide = road.sidewalkSide ?? (road.sidewalksEnabled ? 'both' : 'none');
   const hasSwLeft = swSide === 'left' || swSide === 'both';
   const hasSwRight = swSide === 'right' || swSide === 'both';
-  const swW = Math.max(0.8, road.sidewalkWidth ?? 1.8);
 
   const bkSide = road.bikeLaneSide ?? (road.bikeLaneEnabled ? (road.bikeLaneBothSides !== false ? 'both' : 'right') : 'none');
   const hasBkLeft = bkSide === 'left' || bkSide === 'both';
   const hasBkRight = bkSide === 'right' || bkSide === 'both';
-  const bikeW = Math.max(1.0, road.bikeLaneWidth ?? 1.5);
 
   const curbSide = road.curbSide ?? 'both';
-  const usableSpan = Math.max(1, length - trimFrom - trimTo);
-  const swLen = road.sidewalkLengthM ? Math.min(usableSpan, Math.max(2, road.sidewalkLengthM)) : usableSpan;
-  const bkLen = road.bikeLaneLengthM ? Math.min(usableSpan, Math.max(2, road.bikeLaneLengthM)) : usableSpan;
+  const bayDetours = getBusBayDetours(geom, assets);
+
+  const drawDetouredRibbon = (
+    startD: number,
+    endD: number,
+    side: 1 | -1,
+    inner: number,
+    outer: number,
+    fillStyle: string,
+    detour = true,
+  ) => {
+    const slice = getRoadSliceSamples(geom, startD, endD, geom.isCurved ? 3.5 : 50);
+    if (slice.length < 2) return;
+    ctx.fillStyle = fillStyle;
+    ctx.beginPath();
+    slice.forEach((p, i) => {
+      const offset = detour ? getBusBayDetourOffset(bayDetours, side, p.d) : 0;
+      const lat = side * (inner + offset);
+      if (i === 0) ctx.moveTo(p.x + p.rx * lat, p.z + p.rz * lat);
+      else ctx.lineTo(p.x + p.rx * lat, p.z + p.rz * lat);
+    });
+    for (let i = slice.length - 1; i >= 0; i--) {
+      const p = slice[i];
+      const offset = detour ? getBusBayDetourOffset(bayDetours, side, p.d) : 0;
+      const lat = side * (outer + offset);
+      ctx.lineTo(p.x + p.rx * lat, p.z + p.rz * lat);
+    }
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const strokeDetouredEdge = (startD: number, endD: number, side: 1 | -1, offset: number, detour = true) => {
+    const slice = getRoadSliceSamples(geom, startD, endD, geom.isCurved ? 3.5 : 50);
+    if (slice.length < 2) return;
+    ctx.beginPath();
+    slice.forEach((p, i) => {
+      const bayOffset = detour ? getBusBayDetourOffset(bayDetours, side, p.d) : 0;
+      const lat = side * (offset + bayOffset);
+      if (i === 0) ctx.moveTo(p.x + p.rx * lat, p.z + p.rz * lat);
+      else ctx.lineTo(p.x + p.rx * lat, p.z + p.rz * lat);
+    });
+    ctx.stroke();
+  };
 
   ctx.save();
   // Subtle selection apron highlight
@@ -582,33 +640,23 @@ function drawRoadApron(ctx: CanvasRenderingContext2D, geom: RoadGeometry, isSele
     strokeRoadCurveLine(ctx, geom, 0, length, halfWidthTotal + 0.18);
   }
 
-  // Dedicated painted emerald green bicycle lanes (left / right / both, editable length)
+  // Dedicated painted emerald green bicycle lanes
   const drawBikeSide = (side: 1 | -1) => {
-    const endB = Math.min(length - trimTo, trimFrom + bkLen);
-    const slice = getRoadSliceSamples(geom, trimFrom, endB, geom.isCurved ? 3.5 : 50);
-    if (slice.length < 2) return;
-    const a = halfWidthTotal + 0.18;
-    const b = halfWidthTotal + 0.18 + bikeW;
-    ctx.fillStyle = '#059669';
-    ctx.beginPath();
-    ctx.moveTo(slice[0].x + slice[0].rx * side * a, slice[0].z + slice[0].rz * side * a);
-    for (let i = 1; i < slice.length; i++) {
-      ctx.lineTo(slice[i].x + slice[i].rx * side * a, slice[i].z + slice[i].rz * side * a);
-    }
-    for (let i = slice.length - 1; i >= 0; i--) {
-      ctx.lineTo(slice[i].x + slice[i].rx * side * b, slice[i].z + slice[i].rz * side * b);
-    }
-    ctx.closePath();
-    ctx.fill();
+    const band = getRoadsideFacilityBands(geom, side).find((entry) => entry.facility === 'bike');
+    const range = getRoadsideFacilityRange(geom, 'bike');
+    if (!band || range.endD <= range.startD + 0.1) return;
+    const detour = band.position === 'outside';
+    drawDetouredRibbon(range.startD, range.endD, side, band.inner, band.outer, '#059669', detour);
 
     ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.lineWidth = 0.14;
-    strokeRoadCurveLine(ctx, geom, trimFrom, endB, side * a);
-    strokeRoadCurveLine(ctx, geom, trimFrom, endB, side * b);
+    strokeDetouredEdge(range.startD, range.endD, side, band.inner, detour);
+    strokeDetouredEdge(range.startD, range.endD, side, band.outer, detour);
 
-    for (let d = trimFrom + 8; d < endB - 6; d += 22) {
+    for (let d = range.startD + 8; d < range.endD - 6; d += 22) {
       const sp = sampleRoadAt(geom, d);
-      const lat = side * (a + (b - a) * 0.5);
+      const offset = detour ? getBusBayDetourOffset(bayDetours, side, d) : 0;
+      const lat = side * ((band.inner + band.outer) * 0.5 + offset);
       ctx.save();
       ctx.translate(sp.x + sp.rx * lat, sp.z + sp.rz * lat);
       ctx.rotate(sp.heading + (side === 1 ? 0 : Math.PI));
@@ -623,33 +671,22 @@ function drawRoadApron(ctx: CanvasRenderingContext2D, geom: RoadGeometry, isSele
   if (hasBkLeft) drawBikeSide(-1);
   if (hasBkRight) drawBikeSide(1);
 
-  // Concrete sidewalks (left / right / both, editable length)
+  // Concrete sidewalks
   const drawSidewalkSide = (side: 1 | -1) => {
-    const endS = Math.min(length - trimTo, trimFrom + swLen);
-    const slice = getRoadSliceSamples(geom, trimFrom, endS, geom.isCurved ? 3.5 : 50);
-    if (slice.length < 2) return;
-    const bw = side === 1 ? (hasBkRight ? bikeW : 0) : (hasBkLeft ? bikeW : 0);
-    const a = halfWidthTotal + 0.2 + bw;
-    const b = a + swW;
-    ctx.fillStyle = isSelected ? '#bfdbfe' : '#d6d3d1';
-    ctx.beginPath();
-    ctx.moveTo(slice[0].x + slice[0].rx * side * a, slice[0].z + slice[0].rz * side * a);
-    for (let i = 1; i < slice.length; i++) {
-      ctx.lineTo(slice[i].x + slice[i].rx * side * a, slice[i].z + slice[i].rz * side * a);
-    }
-    for (let i = slice.length - 1; i >= 0; i--) {
-      ctx.lineTo(slice[i].x + slice[i].rx * side * b, slice[i].z + slice[i].rz * side * b);
-    }
-    ctx.closePath();
-    ctx.fill();
+    const band = getRoadsideFacilityBands(geom, side).find((entry) => entry.facility === 'sidewalk');
+    const range = getRoadsideFacilityRange(geom, 'sidewalk');
+    if (!band || range.endD <= range.startD + 0.1) return;
+    const detour = band.position === 'outside';
+    drawDetouredRibbon(range.startD, range.endD, side, band.inner, band.outer, isSelected ? '#bfdbfe' : '#d6d3d1', detour);
 
     ctx.strokeStyle = 'rgba(100, 116, 139, 0.36)';
     ctx.lineWidth = 0.12;
-    for (let d = trimFrom; d < endS; d += 3.2) {
+    for (let d = range.startD; d < range.endD; d += 3.2) {
       const sp = sampleRoadAt(geom, d);
+      const offset = detour ? getBusBayDetourOffset(bayDetours, side, d) : 0;
       ctx.beginPath();
-      ctx.moveTo(sp.x + sp.rx * side * (a + 0.12), sp.z + sp.rz * side * (a + 0.12));
-      ctx.lineTo(sp.x + sp.rx * side * (b - 0.12), sp.z + sp.rz * side * (b - 0.12));
+      ctx.moveTo(sp.x + sp.rx * side * (band.inner + offset + 0.12), sp.z + sp.rz * side * (band.inner + offset + 0.12));
+      ctx.lineTo(sp.x + sp.rx * side * (band.outer + offset - 0.12), sp.z + sp.rz * side * (band.outer + offset - 0.12));
       ctx.stroke();
     }
   };
@@ -1181,6 +1218,40 @@ function drawRoadMarkings(
 
   const isOneWaySingle = road.lanesForward === 0 || road.lanesBackward === 0;
   ctx.save();
+  for (const side of [-1, 1] as const) {
+    for (const band of getRoadsideFacilityBands(geom, side)) {
+      if (
+        band.facility !== 'shoulder' &&
+        (band.position !== 'median' || (band.facility !== 'bike' && band.facility !== 'sidewalk'))
+      ) continue;
+      const range = band.facility === 'shoulder'
+        ? { startD: trimFrom, endD: length - trimTo }
+        : getRoadsideFacilityRange(geom, band.facility);
+      const slice = getRoadSliceSamples(geom, range.startD, range.endD, geom.isCurved ? 3.5 : 50);
+      if (slice.length < 2) continue;
+      ctx.fillStyle =
+        band.facility === 'bike' ? '#059669' : band.facility === 'sidewalk' ? '#d6d3d1' : '#64748b';
+      ctx.beginPath();
+      ctx.moveTo(
+        slice[0].x + slice[0].rx * side * band.inner,
+        slice[0].z + slice[0].rz * side * band.inner,
+      );
+      for (let i = 1; i < slice.length; i++) {
+        ctx.lineTo(
+          slice[i].x + slice[i].rx * side * band.inner,
+          slice[i].z + slice[i].rz * side * band.inner,
+        );
+      }
+      for (let i = slice.length - 1; i >= 0; i--) {
+        ctx.lineTo(
+          slice[i].x + slice[i].rx * side * band.outer,
+          slice[i].z + slice[i].rz * side * band.outer,
+        );
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
   for (const dir of ['forward', 'backward'] as const) {
     const layout = getRoadLaneLayout(road, dir);
     if (layout.entries.length === 0) continue;
@@ -1286,10 +1357,13 @@ function drawRoadMarkings(
     ctx.strokeStyle = palette.laneDivider;
     ctx.globalAlpha = 0.72;
     ctx.lineWidth = Math.max(0.14, px * 0.9);
-    ctx.setLineDash([3.0, 4.2]);
+    const dividerStyle = road.laneDividerStyle ?? 'broken';
     for (let l = 1; l < layout.entries.length; l++) {
       const lat = roadLaneLat(geom, dir, layout.entries[l].innerEdge);
-      strokeRoadCurveLine(ctx, geom, startD, endD, lat);
+      for (const line of getLaneMarkingLines(dividerStyle)) {
+        ctx.setLineDash(line.dashed ? [3.0, 4.2] : []);
+        strokeRoadCurveLine(ctx, geom, startD, endD, lat + line.offset);
+      }
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
@@ -1301,27 +1375,30 @@ function drawRoadMarkings(
     }
   }
 
+  if (road.lanesForward > 0 && road.lanesBackward > 0 && road.medianType === 'none') {
+    const centerLat =
+      (roadLaneLat(geom, 'forward', 0) + roadLaneLat(geom, 'backward', 0)) * 0.5;
+    ctx.strokeStyle = palette.laneDivider;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = Math.max(0.14, px * 0.9);
+    for (const line of getLaneMarkingLines(road.centerLineStyle ?? 'broken')) {
+      ctx.setLineDash(line.dashed ? [3.0, 4.2] : []);
+      strokeRoadCurveLine(ctx, geom, startD, endD, centerLat + line.offset);
+    }
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
   // Snapped outer-edge slip lane rendering
   if (road.slipLaneSide && road.slipLaneSide !== 'none' && endD - startD > 10) {
-    const slipLen = Math.min(endD - startD - 2, road.slipLaneLengthM ?? 22);
-    const slipW = 3.2;
     const sides: (1 | -1)[] = road.slipLaneSide === 'both' ? [-1, 1] : [road.slipLaneSide === 'right' ? 1 : -1];
     for (const s of sides) {
-      const innerEdge = s * (geom.halfWidthTotal + 0.1);
-      const outerEdge = s * (geom.halfWidthTotal + 0.1 + slipW);
-      const sStart = Math.max(startD, endD - slipLen);
-      const slice = getRoadSliceSamples(geom, sStart, endD, geom.isCurved ? 3 : 20);
-      if (slice.length >= 2) {
+      const points = getSlipLanePoints(geom).map((point) => getRoadLocalPointWorld(geom, point, s));
+      if (points.length >= 3) {
         ctx.fillStyle = '#475569';
         ctx.beginPath();
-        ctx.moveTo(slice[0].x + slice[0].rx * innerEdge, slice[0].z + slice[0].rz * innerEdge);
-        for (let i = 1; i < slice.length; i++) {
-          ctx.lineTo(slice[i].x + slice[i].rx * outerEdge, slice[i].z + slice[i].rz * outerEdge);
-        }
-        ctx.lineTo(slice[slice.length - 1].x + slice[slice.length - 1].rx * (outerEdge + s * 1.4), slice[slice.length - 1].z + slice[slice.length - 1].rz * (outerEdge + s * 1.4));
-        for (let i = slice.length - 1; i >= 0; i--) {
-          ctx.lineTo(slice[i].x + slice[i].rx * innerEdge, slice[i].z + slice[i].rz * innerEdge);
-        }
+        ctx.moveTo(points[0].x, points[0].z);
+        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].z);
         ctx.closePath();
         ctx.fill();
         ctx.strokeStyle = 'rgba(255,255,255,0.75)';
@@ -1329,6 +1406,16 @@ function drawRoadMarkings(
         ctx.setLineDash([1.6, 1.4]);
         ctx.stroke();
         ctx.setLineDash([]);
+        if (isRoadSelected) {
+          ctx.fillStyle = '#0ea5e9';
+          ctx.strokeStyle = '#ffffff';
+          for (const point of points) {
+            ctx.beginPath();
+            ctx.arc(point.x, point.z, Math.max(0.65, px * 3.1), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
       }
     }
   }
@@ -1574,7 +1661,7 @@ function drawRoadMedian(
     if (road.medianPoints && road.medianPoints.length > 0) {
       for (const mp of road.medianPoints) {
         const sp = sampleRoadAt(geom, mp.x);
-        for (const sgn of [-1, 1]) {
+        for (const sgn of [-1, 1] as const) {
           const hx = sp.x + sp.rx * mp.z * sgn;
           const hz = sp.z + sp.rz * mp.z * sgn;
           ctx.fillStyle = '#0ea5e9';
@@ -1589,7 +1676,7 @@ function drawRoadMedian(
     // Median width drag handles (available when median is selected OR road with median is selected)
     if (isMedianSelected || road.medianType !== 'none') {
       const handleOff = Math.max(0.55, medianHalf);
-      for (const sgn of [-1, 1]) {
+      for (const sgn of [-1, 1] as const) {
         const hx = mid.x + mid.rx * handleOff * sgn;
         const hz = mid.z + mid.rz * handleOff * sgn;
         ctx.fillStyle = isMedianSelected ? '#2563eb' : '#ffffff';
@@ -1601,10 +1688,8 @@ function drawRoadMedian(
     }
     // Outer road width handles (lane width, bike lane, sidewalk) when road is selected
     if (isRoadSelected) {
-      const outer = geom.halfWidthTotal;
-      const bikeW = road.bikeLaneEnabled ? Math.max(0.8, road.bikeLaneWidth ?? 1.5) : 0;
-      const swW = road.sidewalksEnabled ? Math.max(1.0, road.sidewalkWidth ?? 1.8) : 0;
-      for (const sgn of [-1, 1]) {
+      for (const sgn of [-1, 1] as const) {
+        const outer = getRoadOuterEdgeDistance(geom, sgn);
         // Carriageway outer edge (cyan diamond)
         const cx = mid.x + mid.rx * outer * sgn;
         const cz = mid.z + mid.rz * outer * sgn;
@@ -1620,36 +1705,42 @@ function drawRoadMedian(
         ctx.fill();
         ctx.stroke();
 
-        // Bike lane outer edge handle (emerald square)
-        if (bikeW > 0) {
-          const bkSide = road.bikeLaneSide ?? 'both';
-          const showBike = bkSide === 'both' || (bkSide === 'right' && sgn === 1) || (bkSide === 'left' && sgn === -1);
-          if (showBike) {
-            const bDist = outer + bikeW;
-            const bx = mid.x + mid.rx * bDist * sgn;
-            const bz = mid.z + mid.rz * bDist * sgn;
-            ctx.fillStyle = '#10b981';
-            ctx.fillRect(bx - hr * 0.48, bz - hr * 0.48, hr * 0.96, hr * 0.96);
-            ctx.strokeRect(bx - hr * 0.48, bz - hr * 0.48, hr * 0.96, hr * 0.96);
-          }
-        }
+        for (const band of getRoadsideFacilityBands(geom, sgn)) {
+          const bDist = band.outer;
+          const bx = mid.x + mid.rx * bDist * sgn;
+          const bz = mid.z + mid.rz * bDist * sgn;
+          ctx.fillStyle = band.facility === 'bike' ? '#10b981' : band.facility === 'sidewalk' ? '#475569' : '#64748b';
+          ctx.fillRect(bx - hr * 0.48, bz - hr * 0.48, hr * 0.96, hr * 0.96);
+          ctx.strokeRect(bx - hr * 0.48, bz - hr * 0.48, hr * 0.96, hr * 0.96);
 
-        // Sidewalk outer edge handle (slate square)
-        if (swW > 0) {
-          const swSide = road.sidewalkSide ?? 'both';
-          const showSw = swSide === 'both' || (swSide === 'right' && sgn === 1) || (swSide === 'left' && sgn === -1);
-          if (showSw) {
-            const sDist = outer + (bikeW > 0 ? bikeW : 0) + swW;
-            const sx = mid.x + mid.rx * sDist * sgn;
-            const sz = mid.z + mid.rz * sDist * sgn;
-            ctx.fillStyle = '#475569';
-            ctx.fillRect(sx - hr * 0.48, sz - hr * 0.48, hr * 0.96, hr * 0.96);
-            ctx.strokeRect(sx - hr * 0.48, sz - hr * 0.48, hr * 0.96, hr * 0.96);
+          if (band.facility !== 'bike' && band.facility !== 'sidewalk') continue;
+          const range = getRoadsideFacilityRange(geom, band.facility);
+          if (range.endD <= range.startD + 0.1) continue;
+          const center = (band.inner + band.outer) * 0.5;
+          for (const [distance, facilityEnd] of [[range.startD, 'start'], [range.endD, 'end']] as const) {
+            const endPoint = sampleRoadAt(geom, distance);
+            const hx = endPoint.x + endPoint.rx * center * sgn;
+            const hz = endPoint.z + endPoint.rz * center * sgn;
+            ctx.fillStyle = band.facility === 'bike' ? '#10b981' : '#475569';
+            ctx.beginPath();
+            ctx.arc(hx, hz, hr * 0.58, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.stroke();
+            ctx.strokeStyle = band.facility === 'bike' ? '#047857' : '#334155';
+            ctx.lineWidth = Math.max(0.18, px * 1.1);
+            ctx.beginPath();
+            ctx.moveTo(hx - endPoint.ux * hr * 0.9, hz - endPoint.uz * hr * 0.9);
+            ctx.lineTo(hx + endPoint.ux * hr * 0.9, hz + endPoint.uz * hr * 0.9);
+            ctx.stroke();
           }
         }
       }
       // Road rotation knob extending past outer edge on +1 normal
-      const stemBase = outer + bikeW + swW;
+      const stemBase = Math.max(
+        getRoadOuterEdgeDistance(geom, 1),
+        ...getRoadsideFacilityBands(geom, 1).map((band) => band.outer),
+      );
       const stemTip = stemBase + Math.max(3.2, px * 15);
       const bx0 = mid.x + mid.rx * stemBase;
       const bz0 = mid.z + mid.rz * stemBase;
@@ -1723,9 +1814,20 @@ function drawTrafficIsland(
     const rr = Math.min(l, w, r + pad * 0.6);
     ctx.beginPath();
     if (island.points && island.points.length >= 3) {
-      ctx.moveTo(island.points[0].x, island.points[0].z);
-      for (let i = 1; i < island.points.length; i++) {
-        ctx.lineTo(island.points[i].x, island.points[i].z);
+      const center = island.points.reduce(
+        (sum, point) => ({ x: sum.x + point.x / island.points!.length, z: sum.z + point.z / island.points!.length }),
+        { x: 0, z: 0 },
+      );
+      const adjusted = island.points.map((point) => {
+        const dx = point.x - center.x;
+        const dz = point.z - center.z;
+        const distance = Math.hypot(dx, dz) || 1;
+        const scale = Math.max(0.2, (distance + pad) / distance);
+        return { x: center.x + dx * scale, z: center.z + dz * scale };
+      });
+      ctx.moveTo(adjusted[0].x, adjusted[0].z);
+      for (let i = 1; i < adjusted.length; i++) {
+        ctx.lineTo(adjusted[i].x, adjusted[i].z);
       }
       ctx.closePath();
     } else if (island.shape === 'triangle') {
@@ -1772,7 +1874,11 @@ function drawTrafficIsland(
           ? '#475569'
           : '#e2e8f0';
   ctx.beginPath();
-  ctx.roundRect(-hl + inset, -hw + inset, Math.max(0.5, island.length - inset * 2), Math.max(0.5, island.width - inset * 2), Math.max(0.2, r - inset));
+  if (island.points && island.points.length >= 3) {
+    traceIslandShape(-inset);
+  } else {
+    ctx.roundRect(-hl + inset, -hw + inset, Math.max(0.5, island.length - inset * 2), Math.max(0.5, island.width - inset * 2), Math.max(0.2, r - inset));
+  }
   ctx.fill();
 
   if (island.hasTrees && island.surface === 'landscaped') {
@@ -1805,15 +1911,14 @@ function drawTrafficIsland(
       ctx.fillRect(hx - hr * 0.6, hz - hr * 0.6, hr * 1.2, hr * 1.2);
       ctx.strokeRect(hx - hr * 0.6, hz - hr * 0.6, hr * 1.2, hr * 1.2);
     }
-    if (island.points && island.points.length >= 3) {
-      ctx.fillStyle = '#0ea5e9';
-      ctx.strokeStyle = '#ffffff';
-      for (const pt of island.points) {
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.z, hr * 0.72, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
+    ctx.fillStyle = '#0ea5e9';
+    ctx.strokeStyle = '#ffffff';
+    const editPoints = island.points && island.points.length >= 3 ? island.points : getTrafficIslandShapePoints(island);
+    for (const pt of editPoints) {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.z, hr * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
     // Rotation knob
     ctx.beginPath();
@@ -2751,26 +2856,45 @@ function drawStreetAsset2D(
       const hw = wid * 0.5;
       const hr = Math.max(0.7, px * 4.0);
       ctx.setLineDash([1.2, 0.9]);
-      ctx.strokeRect(-hl - 0.35, -hw - 0.35, len + 0.7, wid + 0.7);
+      const bayPoints =
+        asset.type === 'bus_stop'
+          ? asset.points && asset.points.length >= 3
+            ? asset.points
+            : getBusBayShapePoints(len, wid)
+          : null;
+      if (bayPoints) {
+        ctx.beginPath();
+        ctx.moveTo(bayPoints[0].x, bayPoints[0].z);
+        for (let i = 1; i < bayPoints.length; i++) {
+          ctx.lineTo(bayPoints[i].x, bayPoints[i].z);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(-hl - 0.35, -hw - 0.35, len + 0.7, wid + 0.7);
+      }
       ctx.setLineDash([]);
+      const editableBusBay = bayPoints !== null;
       ctx.fillStyle = '#ffffff';
       ctx.lineWidth = Math.max(0.22, px * 1.4);
       // Endpoint length handles
-      for (const hx of [-hl, hl]) {
-        ctx.fillRect(hx - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
-        ctx.strokeRect(hx - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
+      if (!editableBusBay) {
+        for (const hx of [-hl, hl]) {
+          ctx.fillRect(hx - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
+          ctx.strokeRect(hx - hr * 0.55, -hr * 0.55, hr * 1.1, hr * 1.1);
+        }
       }
       // Width handles for bus stops & parking bays
-      if (asset.type === 'bus_stop' || asset.type === 'parking_bay') {
+      if (!editableBusBay && (asset.type === 'bus_stop' || asset.type === 'parking_bay')) {
         for (const hz of [-hw, hw]) {
           ctx.fillRect(-hr * 0.55, hz - hr * 0.55, hr * 1.1, hr * 1.1);
           ctx.strokeRect(-hr * 0.55, hz - hr * 0.55, hr * 1.1, hr * 1.1);
         }
       }
-      if (asset.points && asset.points.length >= 3) {
+      if (bayPoints) {
         ctx.fillStyle = '#0ea5e9';
         ctx.strokeStyle = '#ffffff';
-        for (const pt of asset.points) {
+        for (const pt of bayPoints) {
           ctx.beginPath();
           ctx.arc(pt.x, pt.z, hr * 0.72, 0, Math.PI * 2);
           ctx.fill();
@@ -2861,15 +2985,19 @@ function drawStreetAsset2D(
       // SADC yellow bus stop bay box + shelter + waiting passengers
       const len = asset.length ?? 14;
       const wid = asset.width ?? 3.3;
-      ctx.fillStyle = asset.mergedWithRoad ? 'rgba(51, 65, 85, 0.55)' : 'rgba(250, 204, 21, 0.18)';
+      const bayPoints =
+        asset.points && asset.points.length >= 3
+          ? asset.points
+          : getBusBayShapePoints(len, wid);
+      ctx.fillStyle = asset.mergedWithRoad ? '#334155' : 'rgba(250, 204, 21, 0.18)';
       ctx.strokeStyle = '#facc15';
       ctx.lineWidth = Math.max(0.28, px * 1.4);
-      ctx.setLineDash([1.2, 0.8]);
-      if (asset.points && asset.points.length >= 3) {
+      ctx.setLineDash(asset.mergedWithRoad ? [] : [1.2, 0.8]);
+      if (bayPoints.length >= 3) {
         ctx.beginPath();
-        ctx.moveTo(asset.points[0].x, asset.points[0].z);
-        for (let i = 1; i < asset.points.length; i++) {
-          ctx.lineTo(asset.points[i].x, asset.points[i].z);
+        ctx.moveTo(bayPoints[0].x, bayPoints[0].z);
+        for (let i = 1; i < bayPoints.length; i++) {
+          ctx.lineTo(bayPoints[i].x, bayPoints[i].z);
         }
         ctx.closePath();
         ctx.fill();

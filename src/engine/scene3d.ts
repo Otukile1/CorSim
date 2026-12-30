@@ -3,11 +3,20 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   computeBellMouthContour,
+  getBusBayDetourOffset,
+  getBusBayDetours,
+  getBusBayShapePoints,
   getLaneAllowedMovements,
   getLaneArrowCode,
+  getLaneMarkingLines,
   getLaneLateralOffset,
   getNodeClearance,
   getRoadSliceSamples,
+  getRoadsideFacilityBands,
+  getRoadsideFacilityRange,
+  getRoadLocalPointWorld,
+  getSlipLanePoints,
+  getTrafficIslandShapePoints,
   LaneArrowCode,
   RoadGeometry,
   roadLaneLat,
@@ -28,6 +37,7 @@ import {
   PedestrianState,
   RiverPath,
   RoadStandard,
+  RoadSegment,
   SimulationSnapshot,
   SiteDisplayMode,
   StreetAsset,
@@ -228,9 +238,11 @@ export class TrafficScene3D {
   private sharedSelectManualMat: THREE.MeshBasicMaterial;
 
   private activeNetworkHash = '';
+  private topologyHash = '';
   private cameraPresetGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private followMode = false;
   private hasAutoFramed = false;
+  private hasUserInteractedWithCamera = false;
   private billboardTexCache = new Map<string, THREE.CanvasTexture>();
   private raycaster = new THREE.Raycaster();
   private onSelectVehicle?: (id: number | null) => void;
@@ -281,6 +293,7 @@ export class TrafficScene3D {
     this.controls.addEventListener('start', () => {
       this.cameraPresetGoal = null;
       this.followMode = false;
+      this.hasUserInteractedWithCamera = true;
     });
 
     // 3-point warm/cool outdoor studio rig
@@ -568,15 +581,19 @@ export class TrafficScene3D {
       ]),
       roads: n.roads.map((r) => [
         r.id, r.name, r.fromNodeId, r.toNodeId, r.lanesForward, r.lanesBackward, r.laneWidth,
-        r.medianType, r.medianWidth, r.medianLandscaping, r.medianEndRadius,
+        r.laneDividerStyle ?? 'broken', r.centerLineStyle ?? 'broken',
+        r.shoulderWidth, r.medianType, r.medianWidth, r.medianLandscaping, r.medianEndRadius,
         r.hasCrosswalkFrom, r.hasCrosswalkTo, r.hasSplitterFrom, r.hasSplitterTo,
         r.surfaceTexture ?? 'tarmac', r.stopLineOffsetFrom ?? 0, r.stopLineOffsetTo ?? 0,
-        r.splicePoints || [], r.laneMovementsForward || [], r.laneMovementsBackward || [],
+        r.splicePoints || [], r.medianPoints || [], r.laneMovementsForward || [], r.laneMovementsBackward || [],
         r.laneConfigsForward || [], r.laneConfigsBackward || [],
         r.structureType || 'grade', r.elevation || 0, r.bridgeParapet,
         r.guardrailsLeft, r.guardrailsRight, r.streetLighting || 'none', r.lightingSpacing, r.stormDrains,
         r.sidewalksEnabled, r.sidewalkSide, r.sidewalkWidth, r.sidewalkLengthM,
+        r.sidewalkStartOffsetM, r.sidewalkEndOffsetM, r.sidewalkOffsetM, r.sidewalkPosition,
         r.bikeLaneEnabled, r.bikeLaneSide, r.bikeLaneWidth, r.bikeLaneLengthM, r.bikeLaneBothSides,
+        r.bikeLaneStartOffsetM, r.bikeLaneEndOffsetM, r.bikeLaneOffsetM, r.bikeLanePosition,
+        r.roadsideFacilityOrder, r.shoulderPosition, r.slipLanePoints,
         r.curbSide, r.medianSide, r.oneWay,
         r.nameOffsetX ?? 0, r.nameOffsetZ ?? 0, r.slipLaneSide ?? 'none', r.slipLaneLengthM ?? 0,
       ]),
@@ -652,10 +669,11 @@ export class TrafficScene3D {
     // Dispose old meshes cleanly
     const clearGroup = (grp: THREE.Group) => {
       grp.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
           obj.geometry.dispose();
           const m = obj.material;
           if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+          else m.dispose();
         }
       });
       grp.clear();
@@ -725,7 +743,18 @@ export class TrafficScene3D {
               polygonOffset: true,
               polygonOffsetFactor: -1,
             });
-      this.buildRoad3D(geom, sim.network.handedness, standard, roadMat, sidewalkMat, curbMat, turfMat, yellowMat, stripeMat);
+      this.buildRoad3D(
+        geom,
+        sim.network.handedness,
+        standard,
+        roadMat,
+        sidewalkMat,
+        curbMat,
+        turfMat,
+        yellowMat,
+        stripeMat,
+        sim.network.assets || [],
+      );
       this.buildRoadInfrastructure3D(geom, curbMat, poleMat);
     }
 
@@ -756,10 +785,8 @@ export class TrafficScene3D {
       this.buildStreetAsset3D(asset, poleMat, housingMat, curbMat, standard);
     }
 
-    // 4. Contextual city blocks & perimeter trees only when user has fewer than 6 placed props
-    if ((sim.network.envProps || []).length < 6) {
-      this.buildUrbanContext(sim);
-    }
+    // Keep a light perimeter context, but never substitute example buildings for the user's network.
+    if ((sim.network.envProps || []).length < 6) this.buildUrbanContext();
 
     // Sync map background ground texture when configured
     this.syncMapGround3D(sim);
@@ -775,17 +802,30 @@ export class TrafficScene3D {
     yBase: number,
     mat: THREE.Material,
     step = 3.5,
+    lateralOffsetAt?: (distance: number) => number,
   ): THREE.Mesh | null {
     if (Math.abs(latB - latA) < 0.02 || endD <= startD + 0.05) return null;
     const slice = getRoadSliceSamples(geom, startD, endD, step);
     if (slice.length < 2) return null;
     const shape = new THREE.Shape();
-    shape.moveTo(slice[0].x + slice[0].rx * latA, -(slice[0].z + slice[0].rz * latA));
+    const firstOffset = lateralOffsetAt?.(slice[0].d) ?? 0;
+    shape.moveTo(
+      slice[0].x + slice[0].rx * (latA + firstOffset),
+      -(slice[0].z + slice[0].rz * (latA + firstOffset)),
+    );
     for (let i = 1; i < slice.length; i++) {
-      shape.lineTo(slice[i].x + slice[i].rx * latA, -(slice[i].z + slice[i].rz * latA));
+      const offset = lateralOffsetAt?.(slice[i].d) ?? 0;
+      shape.lineTo(
+        slice[i].x + slice[i].rx * (latA + offset),
+        -(slice[i].z + slice[i].rz * (latA + offset)),
+      );
     }
     for (let i = slice.length - 1; i >= 0; i--) {
-      shape.lineTo(slice[i].x + slice[i].rx * latB, -(slice[i].z + slice[i].rz * latB));
+      const offset = lateralOffsetAt?.(slice[i].d) ?? 0;
+      shape.lineTo(
+        slice[i].x + slice[i].rx * (latB + offset),
+        -(slice[i].z + slice[i].rz * (latB + offset)),
+      );
     }
     shape.closePath();
     const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false });
@@ -794,6 +834,42 @@ export class TrafficScene3D {
     mesh.position.y = yBase;
     mesh.receiveShadow = true;
     return mesh;
+  }
+
+  private addLaneMarking3D(
+    geom: RoadGeometry,
+    startD: number,
+    endD: number,
+    centerLat: number,
+    style: NonNullable<RoadSegment['laneDividerStyle']>,
+    material: THREE.MeshStandardMaterial,
+    step: number,
+  ): void {
+    for (const line of getLaneMarkingLines(style)) {
+      const lat = centerLat + line.offset;
+      if (line.dashed) {
+        for (let d = startD + 1.5; d < endD - 2.5; d += 7.0) {
+          const point = sampleRoadAt(geom, d + 1.5);
+          const dash = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.02, 0.16), material);
+          dash.position.set(point.x + point.rx * lat, 0.16, point.z + point.rz * lat);
+          dash.rotation.y = -point.heading;
+          this.staticGroup.add(dash);
+        }
+      } else {
+        const stripe = this.makeRoadRibbon3D(
+          geom,
+          startD,
+          endD,
+          lat - 0.07,
+          lat + 0.07,
+          0.02,
+          0.15,
+          material,
+          step,
+        );
+        if (stripe) this.staticGroup.add(stripe);
+      }
+    }
   }
 
   private buildRoad3D(
@@ -806,58 +882,88 @@ export class TrafficScene3D {
     turfMat: THREE.MeshStandardMaterial,
     yellowMat: THREE.MeshStandardMaterial,
     stripeMat: THREE.MeshStandardMaterial,
+    assets: StreetAsset[],
   ): void {
     const { road, fromNode, toNode, length, halfWidthTotal, trimFrom, trimTo, medianHalf, sideSign } = geom;
     const startD = trimFrom;
     const endD = length - trimTo;
     const markLen = Math.max(0, endD - startD);
-    const step = geom.isCurved ? 3.5 : 80;
+    const bayDetours = getBusBayDetours(geom, assets);
+    const step = geom.isCurved || bayDetours.length > 0 ? 3.5 : 80;
     const edgeMat = standard === 'SADC' ? yellowMat : stripeMat;
 
-    // Extruded sidewalk apron, optional dedicated green bike lanes & asphalt carriageway
-    const swSide = road.sidewalkSide ?? (road.sidewalksEnabled ? 'both' : 'none');
-    const hasSwL = swSide === 'left' || swSide === 'both';
-    const hasSwR = swSide === 'right' || swSide === 'both';
-    const swW = Math.max(0.8, road.sidewalkWidth ?? 1.8);
-    const bkSide = road.bikeLaneSide ?? (road.bikeLaneEnabled ? (road.bikeLaneBothSides !== false ? 'both' : 'right') : 'none');
-    const hasBkL = bkSide === 'left' || bkSide === 'both';
-    const hasBkR = bkSide === 'right' || bkSide === 'both';
-    const bikeW = Math.max(1.0, road.bikeLaneWidth ?? 1.5);
-    const usableSpan = Math.max(1, length - trimFrom - trimTo);
-    const swLen = road.sidewalkLengthM ? Math.min(usableSpan, Math.max(2, road.sidewalkLengthM)) : usableSpan;
-    const bkLen = road.bikeLaneLengthM ? Math.min(usableSpan, Math.max(2, road.bikeLaneLengthM)) : usableSpan;
-
-    if (hasSwL) {
-      const a = -(halfWidthTotal + 0.16 + (hasBkL ? bikeW : 0) + swW);
-      const b = -(halfWidthTotal + 0.16 + (hasBkL ? bikeW : 0));
-      const swL = this.makeRoadRibbon3D(geom, startD, Math.min(endD, startD + swLen), a, b, 0.28, -0.04, sidewalkMat, step);
-      if (swL) this.staticGroup.add(swL);
-    }
-    if (hasSwR) {
-      const a = halfWidthTotal + 0.16 + (hasBkR ? bikeW : 0);
-      const b = a + swW;
-      const swR = this.makeRoadRibbon3D(geom, startD, Math.min(endD, startD + swLen), a, b, 0.28, -0.04, sidewalkMat, step);
-      if (swR) this.staticGroup.add(swR);
-    }
-
-    if (hasBkL || hasBkR) {
-      const bikeMat = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.85, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -1 });
-      const sides: (1 | -1)[] = [];
-      if (hasBkL) sides.push(-1);
-      if (hasBkR) sides.push(1);
-      const endB = Math.min(endD, startD + bkLen);
-      for (const s of sides) {
-        const a = halfWidthTotal + 0.06;
-        const b = halfWidthTotal + 0.06 + bikeW;
-        const bl = this.makeRoadRibbon3D(geom, startD, endB, Math.min(s * a, s * b), Math.max(s * a, s * b), 0.145, 0.012, bikeMat, step);
-        if (bl) this.staticGroup.add(bl);
-        const edgeB = this.makeRoadRibbon3D(geom, startD, endB, s * b - 0.06, s * b + 0.06, 0.02, 0.16, stripeMat, step);
-        if (edgeB) this.staticGroup.add(edgeB);
+    // Roadside bands share the same layout and editable chainage as the 2D plan.
+    const bikeMat = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.85, metalness: 0.0, polygonOffset: true, polygonOffsetFactor: -1 });
+    const shoulderMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.94, polygonOffset: true, polygonOffsetFactor: -1 });
+    for (const side of [-1, 1] as const) {
+      const bands = getRoadsideFacilityBands(geom, side);
+      for (const band of bands) {
+        const isBike = band.facility === 'bike';
+        const isShoulder = band.facility === 'shoulder';
+        const range = isShoulder
+          ? { startD, endD }
+          : getRoadsideFacilityRange(geom, isBike ? 'bike' : 'sidewalk');
+        if (range.endD <= range.startD + 0.1) continue;
+        const minLat = Math.min(side * band.inner, side * band.outer);
+        const maxLat = Math.max(side * band.inner, side * band.outer);
+        const offsetAt = band.position === 'outside'
+          ? (d: number) => side * getBusBayDetourOffset(bayDetours, side, d)
+          : undefined;
+        const surface = this.makeRoadRibbon3D(
+          geom,
+          range.startD,
+          range.endD,
+          minLat,
+          maxLat,
+          isBike ? 0.145 : isShoulder ? 0.015 : 0.28,
+          isBike ? 0.012 : isShoulder ? 0.15 : -0.04,
+          isBike ? bikeMat : isShoulder ? shoulderMat : sidewalkMat,
+          step,
+          offsetAt,
+        );
+        if (surface) this.staticGroup.add(surface);
+        if (isBike) {
+          for (const edgeOffset of [band.inner, band.outer]) {
+            const edge = this.makeRoadRibbon3D(
+              geom,
+              range.startD,
+              range.endD,
+              side * edgeOffset - 0.06,
+              side * edgeOffset + 0.06,
+              0.02,
+              0.16,
+              stripeMat,
+              step,
+              offsetAt,
+            );
+            if (edge) this.staticGroup.add(edge);
+          }
+        }
       }
     }
 
     const deck = this.makeRoadRibbon3D(geom, 0, length, -halfWidthTotal, halfWidthTotal, 0.14, 0.01, asphaltMat, step);
     if (deck) this.staticGroup.add(deck);
+
+    if (road.slipLaneSide && road.slipLaneSide !== 'none') {
+      const slipSides: (1 | -1)[] =
+        road.slipLaneSide === 'both'
+          ? [-1, 1]
+          : [road.slipLaneSide === 'right' ? 1 : -1];
+      for (const side of slipSides) {
+        const points = getSlipLanePoints(geom).map((point) => getRoadLocalPointWorld(geom, point, side));
+        if (points.length < 3) continue;
+        const slipSurface = this.makeExtrudedContour(points, 0.14, 0.015, asphaltMat);
+        this.staticGroup.add(slipSurface);
+        const linePoints = points.map((point) => new THREE.Vector3(point.x, 0.17, point.z));
+        linePoints.push(linePoints[0].clone());
+        const outline = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(linePoints),
+          new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.8 }),
+        );
+        this.staticGroup.add(outline);
+      }
+    }
 
     if (markLen > 2) {
       const isOneWaySingle = road.lanesForward === 0 || road.lanesBackward === 0;
@@ -893,14 +999,15 @@ export class TrafficScene3D {
         }
 
         for (let l = 1; l < layout.entries.length; l++) {
-          const zLat = roadLaneLat(geom, dir, layout.entries[l].innerEdge);
-          for (let d = startD + 1.5; d < endD - 2.5; d += 7.0) {
-            const dp = sampleRoadAt(geom, d + 1.5);
-            const dash = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.02, 0.16), stripeMat);
-            dash.position.set(dp.x + dp.rx * zLat, 0.16, dp.z + dp.rz * zLat);
-            dash.rotation.y = -dp.heading;
-            this.staticGroup.add(dash);
-          }
+          this.addLaneMarking3D(
+            geom,
+            startD,
+            endD,
+            roadLaneLat(geom, dir, layout.entries[l].innerEdge),
+            road.laneDividerStyle ?? 'broken',
+            stripeMat,
+            step,
+          );
         }
 
         // Direction arrow on 1-lane one-way road so travel direction is clear in 3D
@@ -922,9 +1029,15 @@ export class TrafficScene3D {
       const medEnd = endD - 1.0;
       if (!isOneWaySingle && medEnd > medStart + 1) {
         if (road.medianType === 'none') {
-          const lineMat = standard === 'SADC' || handedness === 'RHD' ? yellowMat : stripeMat;
-          const cl = this.makeRoadRibbon3D(geom, startD, endD, -0.11, 0.11, 0.02, 0.155, lineMat, step);
-          if (cl) this.staticGroup.add(cl);
+          this.addLaneMarking3D(
+            geom,
+            startD,
+            endD,
+            0,
+            road.centerLineStyle ?? 'broken',
+            stripeMat,
+            step,
+          );
         } else if (road.medianType === 'painted' || road.medianType === 'twltl') {
           const lineMat = standard === 'SADC' || handedness === 'RHD' ? yellowMat : stripeMat;
           const l1 = this.makeRoadRibbon3D(geom, medStart, medEnd, -medianHalf * 0.7 - 0.09, -medianHalf * 0.7 + 0.09, 0.02, 0.155, lineMat, step);
@@ -1221,17 +1334,25 @@ export class TrafficScene3D {
     g.position.set(isl.x, 0, isl.z);
     g.rotation.y = -isl.rotation;
 
-    const base = new THREE.Mesh(new THREE.BoxGeometry(isl.length, 0.34, isl.width), curbMat);
-    base.position.y = 0.24;
-    base.castShadow = true;
-    base.receiveShadow = true;
-    g.add(base);
-
     const topMat = isl.surface === 'landscaped' ? turfMat : sidewalkMat;
-    const inset = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.5, isl.length - 0.6), 0.38, Math.max(0.5, isl.width - 0.6)), topMat);
-    inset.position.y = 0.26;
-    inset.receiveShadow = true;
-    g.add(inset);
+    const localPoints = isl.points && isl.points.length >= 3 ? isl.points : getTrafficIslandShapePoints(isl);
+    const base = this.makeExtrudedContour(localPoints, 0.34, 0.07, curbMat);
+    base.castShadow = true;
+    g.add(base);
+    const center = localPoints.reduce(
+      (sum, point) => ({ x: sum.x + point.x / localPoints.length, z: sum.z + point.z / localPoints.length }),
+      { x: 0, z: 0 },
+    );
+    const topPoints = localPoints.map((point) => {
+      const dx = point.x - center.x;
+      const dz = point.z - center.z;
+      const distance = Math.hypot(dx, dz) || 1;
+      const scale = Math.max(0.2, (distance - 0.4) / distance);
+      return { x: center.x + dx * scale, z: center.z + dz * scale };
+    });
+    const top = this.makeExtrudedContour(topPoints, 0.08, 0.41, topMat);
+    top.receiveShadow = true;
+    g.add(top);
 
     if (isl.hasTrees && isl.surface === 'landscaped') {
       const t = createTreeGroup(0.65, Math.abs(Math.round(isl.x)));
@@ -1250,40 +1371,7 @@ export class TrafficScene3D {
     this.staticGroup.add(g);
   }
 
-  private buildUrbanContext(sim: TrafficSimulation): void {
-    const blocks = [
-      { x: -46, z: -42, w: 30, d: 28, h: 16, f: 0 },
-      { x: 46, z: -42, w: 28, d: 26, h: 24, f: 1 },
-      { x: -48, z: 42, w: 32, d: 24, h: 12, f: 2 },
-      { x: 48, z: 44, w: 30, d: 28, h: 20, f: 0 },
-      { x: -82, z: -48, w: 24, d: 26, h: 19, f: 1 },
-      { x: 84, z: -48, w: 26, d: 24, h: 14, f: 2 },
-      { x: -86, z: 46, w: 26, d: 24, h: 11, f: 0 },
-      { x: 86, z: 46, w: 24, d: 28, h: 28, f: 1 },
-    ];
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.9 });
-
-    for (let i = 0; i < blocks.length; i++) {
-      const b = blocks[i];
-      // Skip if overlapping any node or road centerline closely
-      const overlapsNode = sim.network.nodes.some((n) => Math.hypot(n.x - b.x, n.z - b.z) < 28);
-      if (overlapsNode) continue;
-
-      const mat = new THREE.MeshStandardMaterial({
-        map: this.facadeTextures[b.f % this.facadeTextures.length],
-        roughness: 0.72,
-        metalness: 0.08,
-        emissive: this.currentMood === 'night' ? 0x334155 : this.currentMood === 'dusk' ? 0x1e293b : 0x000000,
-        emissiveIntensity: this.currentMood === 'night' ? 0.35 : this.currentMood === 'dusk' ? 0.16 : 0.0,
-      });
-      this.buildingMats.push(mat);
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), [mat, mat, roofMat, roofMat, mat, mat]);
-      mesh.position.set(b.x, b.h * 0.5, b.z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.contextGroup.add(mesh);
-    }
-
+  private buildUrbanContext(): void {
     // Perimeter trees framing the corridor
     const treeCoords = [
       [-26, -24], [26, -24], [-26, 24], [26, 24],
@@ -1615,10 +1703,20 @@ export class TrafficScene3D {
     if (this.disposed) return;
 
     const hash = this.computeNetworkHash(sim);
+    const topologyHash = JSON.stringify([
+      sim.network.nodes.map((node) => node.id),
+      sim.network.roads.map((road) => road.id),
+    ]);
+    const topologyChanged = topologyHash !== this.topologyHash;
+    this.topologyHash = topologyHash;
     if (hash !== this.activeNetworkHash) {
       this.activeNetworkHash = hash;
       this.rebuildStaticWorld(sim);
-      if (!this.hasAutoFramed && (sim.network.nodes.length > 0 || (sim.network.envProps || []).length > 0)) {
+      if (
+        (topologyChanged || !this.hasAutoFramed) &&
+        (!this.hasUserInteractedWithCamera || !this.hasAutoFramed) &&
+        (sim.network.nodes.length > 0 || (sim.network.envProps || []).length > 0)
+      ) {
         this.hasAutoFramed = true;
         this.fitToNetwork(sim, true);
       }
@@ -2428,10 +2526,30 @@ export class TrafficScene3D {
     } else if (asset.type === 'bus_stop') {
       const len = asset.length ?? 12;
       const wid = asset.width ?? 3.0;
-      const bayMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.35 });
-      const bay = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, wid), bayMat);
-      bay.position.y = 0.16;
+      const bayMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.95 });
+      const bayPoints = asset.points && asset.points.length >= 3
+        ? asset.points
+        : getBusBayShapePoints(len, wid);
+      const bayShape = new THREE.Shape();
+      bayShape.moveTo(bayPoints[0].x, -bayPoints[0].z);
+      for (let i = 1; i < bayPoints.length; i++) {
+        bayShape.lineTo(bayPoints[i].x, -bayPoints[i].z);
+      }
+      bayShape.closePath();
+      const bayGeometry = new THREE.ExtrudeGeometry(bayShape, {
+        depth: 0.06,
+        bevelEnabled: false,
+      });
+      bayGeometry.rotateX(-Math.PI / 2);
+      const bay = new THREE.Mesh(bayGeometry, bayMat);
+      bay.position.y = 0.15;
       g.add(bay);
+      const outlinePoints = bayPoints.map((point) => new THREE.Vector3(point.x, 0.20, point.z));
+      const outline = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints(outlinePoints),
+        new THREE.LineBasicMaterial({ color: 0xfacc15 }),
+      );
+      g.add(outline);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.7, 6), poleMat);
       pole.position.set(-len * 0.42, 1.35, wid * 0.55);
       g.add(pole);

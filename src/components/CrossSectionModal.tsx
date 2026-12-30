@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { X, Ruler, ArrowLeftRight } from 'lucide-react';
 import { RoadSegment, TrafficNetwork } from '../types/traffic';
-import { buildRoadGeometryMap, sampleRoadAt } from '../engine/geometry';
+import { buildRoadGeometryMap, getRoadsideFacilityBands, sampleRoadAt } from '../engine/geometry';
 
 interface CrossSectionModalProps {
   road: RoadSegment;
@@ -39,16 +39,47 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
     const hasTwoWay = road.lanesForward > 0 && road.lanesBackward > 0;
     const medianW =
       hasTwoWay && road.medianType !== 'none' ? Math.max(0, road.medianWidth || 0) : 0;
-    const sidewalkW = road.sidewalksEnabled ? Math.max(0, road.sidewalkWidth || 2.0) : 0;
-    const sidewalkSide = road.sidewalksEnabled ? road.sidewalkSide || 'both' : 'none';
-    const bikeW = road.bikeLaneEnabled ? Math.max(0, road.bikeLaneWidth || 1.5) : 0;
-    const bikeSide = road.bikeLaneEnabled ? road.bikeLaneSide || 'both' : 'none';
     const curbW = 0.25;
-
-    const leftHasSidewalk = sidewalkSide === 'both' || sidewalkSide === 'left';
-    const rightHasSidewalk = sidewalkSide === 'both' || sidewalkSide === 'right';
-    const leftHasBike = bikeSide === 'both' || bikeSide === 'left';
-    const rightHasBike = bikeSide === 'both' || bikeSide === 'right';
+    const roadsideBands = geom
+      ? {
+          left: getRoadsideFacilityBands(geom, -1),
+          right: getRoadsideFacilityBands(geom, 1),
+        }
+      : { left: [], right: [] };
+    const leftOuter = roadsideBands.left.filter((band) => band.position === 'outside').sort((a, b) => b.inner - a.inner);
+    const leftInner = roadsideBands.left.filter((band) => band.position === 'median').sort((a, b) => b.inner - a.inner);
+    const rightInner = roadsideBands.right.filter((band) => band.position === 'median').sort((a, b) => a.inner - b.inner);
+    const rightOuter = roadsideBands.right.filter((band) => band.position === 'outside').sort((a, b) => a.inner - b.inner);
+    const bands: SectionBand[] = [];
+    const addFacilityBand = (band: (typeof roadsideBands.left)[number]) => {
+      if (band.facility === 'shoulder') {
+        bands.push({
+          label: 'Shld',
+          widthM: band.outer - band.inner,
+          fill: '#64748b',
+          stroke: '#cbd5e1',
+          kind: 'shoulder',
+        });
+      } else if (band.facility === 'bike') {
+        bands.push({
+          label: 'Bike',
+          widthM: band.outer - band.inner,
+          fill: '#0f766e',
+          stroke: '#99f6e4',
+          kind: 'bike',
+          elevM: 0.02,
+        });
+      } else {
+        bands.push({
+          label: 'Sidewalk',
+          widthM: band.outer - band.inner,
+          fill: '#cbd5e1',
+          stroke: '#64748b',
+          kind: 'sidewalk',
+          elevM: 0.16,
+        });
+      }
+    };
 
     const slipLenM = road.slipLaneLengthM ?? 22;
     const slipActiveAtStation =
@@ -58,19 +89,8 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
     const slipW = slipActiveAtStation ? Math.max(3.2, laneW) : 0;
 
     // Build bands left-to-right looking in the forward direction (from -> to)
-    const bands: SectionBand[] = [];
-
-    if (leftHasSidewalk && sidewalkW > 0) {
-      bands.push({
-        label: 'Sidewalk',
-        widthM: sidewalkW,
-        fill: '#cbd5e1',
-        stroke: '#64748b',
-        kind: 'sidewalk',
-        elevM: 0.16,
-      });
-    }
-    if (road.curbSide === 'left' || road.curbSide === 'both' || leftHasSidewalk) {
+    leftOuter.forEach(addFacilityBand);
+    if (road.curbSide === 'left' || road.curbSide === 'both' || leftOuter.some((band) => band.facility === 'sidewalk')) {
       bands.push({
         label: '',
         widthM: curbW,
@@ -81,41 +101,8 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
       });
     }
     if (slipActiveAtStation && (road.slipLaneSide === 'left' || road.slipLaneSide === 'both')) {
-      bands.push({
-        label: 'Slip',
-        sublabel: '⊗',
-        widthM: slipW,
-        fill: '#475569',
-        stroke: '#cbd5e1',
-        kind: 'slip',
-      });
-      bands.push({
-        label: 'Island',
-        widthM: 1.4,
-        fill: '#86efac',
-        stroke: '#166534',
-        kind: 'median',
-        elevM: 0.14,
-      });
-    }
-    if (leftHasBike && bikeW > 0) {
-      bands.push({
-        label: 'Bike',
-        widthM: bikeW,
-        fill: '#0f766e',
-        stroke: '#99f6e4',
-        kind: 'bike',
-        elevM: 0.02,
-      });
-    }
-    if (shoulderW > 0) {
-      bands.push({
-        label: 'Shld',
-        widthM: shoulderW,
-        fill: '#64748b',
-        stroke: '#cbd5e1',
-        kind: 'shoulder',
-      });
+      bands.push({ label: 'Slip', sublabel: '⊗', widthM: slipW, fill: '#475569', stroke: '#cbd5e1', kind: 'slip' });
+      bands.push({ label: 'Island', widthM: 1.4, fill: '#86efac', stroke: '#166534', kind: 'median', elevM: 0.14 });
     }
 
     // Carriageway lanes ordered left -> right
@@ -135,6 +122,7 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
         kind: 'lane',
       });
     }
+    leftInner.forEach(addFacilityBand);
 
     if (medianW > 0) {
       bands.push({
@@ -153,6 +141,7 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
       });
     }
 
+    rightInner.forEach(addFacilityBand);
     for (let i = 0; i < rightCount; i++) {
       const idx = rightDir === 'fwd' ? i + 1 : rightCount - i;
       bands.push({
@@ -165,44 +154,11 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
       });
     }
 
-    if (shoulderW > 0) {
-      bands.push({
-        label: 'Shld',
-        widthM: shoulderW,
-        fill: '#64748b',
-        stroke: '#cbd5e1',
-        kind: 'shoulder',
-      });
-    }
-    if (rightHasBike && bikeW > 0) {
-      bands.push({
-        label: 'Bike',
-        widthM: bikeW,
-        fill: '#0f766e',
-        stroke: '#99f6e4',
-        kind: 'bike',
-        elevM: 0.02,
-      });
-    }
     if (slipActiveAtStation && (road.slipLaneSide === 'right' || road.slipLaneSide === 'both')) {
-      bands.push({
-        label: 'Island',
-        widthM: 1.4,
-        fill: '#86efac',
-        stroke: '#166534',
-        kind: 'median',
-        elevM: 0.14,
-      });
-      bands.push({
-        label: 'Slip',
-        sublabel: '⊗',
-        widthM: slipW,
-        fill: '#475569',
-        stroke: '#cbd5e1',
-        kind: 'slip',
-      });
+      bands.push({ label: 'Slip', sublabel: '⊗', widthM: slipW, fill: '#475569', stroke: '#cbd5e1', kind: 'slip' });
+      bands.push({ label: 'Island', widthM: 1.4, fill: '#86efac', stroke: '#166534', kind: 'median', elevM: 0.14 });
     }
-    if (road.curbSide === 'right' || road.curbSide === 'both' || rightHasSidewalk) {
+    if (road.curbSide === 'right' || road.curbSide === 'both' || rightOuter.some((band) => band.facility === 'sidewalk')) {
       bands.push({
         label: '',
         widthM: curbW,
@@ -212,16 +168,7 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
         elevM: 0.16,
       });
     }
-    if (rightHasSidewalk && sidewalkW > 0) {
-      bands.push({
-        label: 'Sidewalk',
-        widthM: sidewalkW,
-        fill: '#cbd5e1',
-        stroke: '#64748b',
-        kind: 'sidewalk',
-        elevM: 0.16,
-      });
-    }
+    rightOuter.forEach(addFacilityBand);
 
     const totalRowWidthM = bands.reduce((acc, b) => acc + b.widthM, 0);
     const carriagewayWidthM =
