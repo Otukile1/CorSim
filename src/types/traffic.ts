@@ -473,6 +473,7 @@ export interface IntersectionNode {
   hasChannelIslands?: boolean;
   hasRefugeIslands?: boolean;
   showConnectors?: boolean; // toggle visibility of intersection connectors
+  connectorOverrides?: Record<string, { p0?: { x: number; z: number }; p3?: { x: number; z: number }; mid?: { x: number; z: number } }>;
 }
 
 export interface RoadSegment {
@@ -538,6 +539,7 @@ export interface RoadSegment {
   nameOffsetZ?: number; // draggable street name label world offset Z (m)
   slipLaneSide?: SideOption; // snapped outer-edge slip/bypass lane
   slipLaneLengthM?: number; // length of slip lane near intersection
+  medianPoints?: { x: number; z: number }[]; // custom polygon/width handles along median
 }
 
 export interface TrafficIsland {
@@ -555,6 +557,7 @@ export interface TrafficIsland {
   cornerRadius?: number; // turning / fillet radius (m)
   landscaping?: LandscapingStyle;
   shape?: 'pill' | 'teardrop' | 'triangle' | 'rect';
+  points?: { x: number; z: number }[]; // custom local-space polygon handles
 }
 
 export interface DriverModelParams {
