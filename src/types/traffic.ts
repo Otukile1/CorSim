@@ -122,6 +122,10 @@ export type RoadSurfaceTexture = 'tarmac' | 'concrete' | 'brick' | 'gravel';
 
 export type RoadStandard = 'SADC' | 'MUTCD';
 
+export type LaneMarkingStyle = 'broken' | 'solid' | 'double_solid' | 'double_solid_broken';
+export type RoadsideFacilityPosition = 'outside' | 'median';
+export type RoadsideFacilityOrder = 'bike_sidewalk' | 'sidewalk_bike';
+
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 
 export type MapLayerType =
@@ -484,6 +488,8 @@ export interface RoadSegment {
   lanesForward: number; // from -> to
   lanesBackward: number; // to -> from
   laneWidth: number; // meters
+  laneDividerStyle?: LaneMarkingStyle;
+  centerLineStyle?: LaneMarkingStyle;
   speedLimitKmh: number;
   shoulderWidth: number; // meters
   medianType: MedianType;
@@ -522,11 +528,21 @@ export interface RoadSegment {
   sidewalkSide?: SideOption; // none | left | right | both
   sidewalkWidth?: number; // meters per side (default 1.8)
   sidewalkLengthM?: number; // editable length in meters (undefined = full road)
+  sidewalkStartOffsetM?: number; // setback from the from-node trim
+  sidewalkEndOffsetM?: number; // setback from the to-node trim
+  sidewalkOffsetM?: number; // gap from adjacent cross-section band (m)
+  sidewalkPosition?: RoadsideFacilityPosition;
   bikeLaneEnabled?: boolean; // dedicated painted green bicycle lanes
   bikeLaneSide?: SideOption; // none | left | right | both
   bikeLaneWidth?: number; // meters per side (default 1.5)
   bikeLaneLengthM?: number; // editable length in meters (undefined = full road)
+  bikeLaneStartOffsetM?: number; // setback from the from-node trim
+  bikeLaneEndOffsetM?: number; // setback from the to-node trim
+  bikeLaneOffsetM?: number; // gap from adjacent cross-section band (m)
+  bikeLanePosition?: RoadsideFacilityPosition;
+  roadsideFacilityOrder?: RoadsideFacilityOrder;
   bikeLaneBothSides?: boolean; // legacy alias
+  shoulderPosition?: RoadsideFacilityPosition;
   curbSide?: SideOption; // kerb along left, right, both, or none
   medianSide?: 'center' | 'left' | 'right';
   oneWay?: 'none' | 'forward' | 'backward'; // one-way road option
@@ -539,6 +555,7 @@ export interface RoadSegment {
   nameOffsetZ?: number; // draggable street name label world offset Z (m)
   slipLaneSide?: SideOption; // snapped outer-edge slip/bypass lane
   slipLaneLengthM?: number; // length of slip lane near intersection
+  slipLanePoints?: { x: number; z: number }[]; // editable local road coordinates: chainage and offset beyond the carriageway edge
   medianPoints?: { x: number; z: number }[]; // custom polygon/width handles along median
 }
 
