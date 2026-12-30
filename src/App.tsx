@@ -111,7 +111,8 @@ function formatClock(sec: number): string {
 }
 
 export default function App() {
-  const [network, setNetworkState] = useState<TrafficNetwork>(() => loadInitialNetwork());
+  const [network, setNetworkState] = useState<TrafficNetwork>(() => createBlankNetwork());
+  const [startupBannerOpen, setStartupBannerOpen] = useState<boolean>(true);
   const [undoStack, setUndoStack] = useState<TrafficNetwork[]>([]);
   const [redoStack, setRedoStack] = useState<TrafficNetwork[]>([]);
   const [networkVersion, setNetworkVersion] = useState(0);
@@ -139,51 +140,57 @@ export default function App() {
   const [simSpeed, setSimSpeed] = useState(1);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const skipUndoRef = useRef(false);
-  const lastUndoPushRef = useRef(0);
+  const networkRef = useRef<TrafficNetwork>(network);
+  networkRef.current = network;
+  const undoStackRef = useRef<TrafficNetwork[]>(undoStack);
+  undoStackRef.current = undoStack;
+  const redoStackRef = useRef<TrafficNetwork[]>(redoStack);
+  redoStackRef.current = redoStack;
 
   const setNetwork = useCallback(
     (action: React.SetStateAction<TrafficNetwork>, recordUndo = true) => {
-      setNetworkState((prev) => {
-        const next = typeof action === 'function' ? (action as (p: TrafficNetwork) => TrafficNetwork)(prev) : action;
-        if (next === prev) return prev;
-        if (recordUndo && !skipUndoRef.current) {
-          const now = Date.now();
-          if (now - lastUndoPushRef.current > 220) {
-            setUndoStack((stk) => [...stk.slice(-39), cloneNetwork(prev)]);
-            setRedoStack([]);
-            lastUndoPushRef.current = now;
-          }
-        }
-        return next;
-      });
+      const prev = networkRef.current;
+      const next =
+        typeof action === 'function'
+          ? (action as (p: TrafficNetwork) => TrafficNetwork)(prev)
+          : action;
+      if (next === prev) return;
+      if (recordUndo) {
+        setUndoStack((stk) => [...stk.slice(-49), cloneNetwork(prev)]);
+        setRedoStack([]);
+      }
+      setStartupBannerOpen(false);
+      networkRef.current = next;
+      setNetworkState(next);
     },
     [],
   );
 
   const handleUndo = useCallback(() => {
-    setUndoStack((stk) => {
-      if (stk.length === 0) return stk;
-      const prevNet = stk[stk.length - 1];
-      setRedoStack((r) => [...r.slice(-39), cloneNetwork(network)]);
-      skipUndoRef.current = true;
-      setNetworkState(prevNet);
-      window.setTimeout(() => { skipUndoRef.current = false; }, 0);
-      return stk.slice(0, -1);
-    });
-  }, [network]);
+    const stk = undoStackRef.current;
+    if (stk.length === 0) return;
+    const prevNet = stk[stk.length - 1];
+    const current = networkRef.current;
+    setRedoStack((r) => [...r.slice(-49), cloneNetwork(current)]);
+    setUndoStack(stk.slice(0, -1));
+    networkRef.current = prevNet;
+    setNetworkState(prevNet);
+    setSelection(null);
+    setSelections([]);
+  }, []);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((stk) => {
-      if (stk.length === 0) return stk;
-      const nextNet = stk[stk.length - 1];
-      setUndoStack((u) => [...u.slice(-39), cloneNetwork(network)]);
-      skipUndoRef.current = true;
-      setNetworkState(nextNet);
-      window.setTimeout(() => { skipUndoRef.current = false; }, 0);
-      return stk.slice(0, -1);
-    });
-  }, [network]);
+    const stk = redoStackRef.current;
+    if (stk.length === 0) return;
+    const nextNet = stk[stk.length - 1];
+    const current = networkRef.current;
+    setUndoStack((u) => [...u.slice(-49), cloneNetwork(current)]);
+    setRedoStack(stk.slice(0, -1));
+    networkRef.current = nextNet;
+    setNetworkState(nextNet);
+    setSelection(null);
+    setSelections([]);
+  }, []);
 
   const simRef = useRef<TrafficSimulation>(null as unknown as TrafficSimulation);
   if (!simRef.current) {
@@ -747,6 +754,26 @@ export default function App() {
     }));
   }, []);
 
+  const handleMoveRoad = useCallback((roadId: string, dx: number, dz: number) => {
+    setNetwork((prev) => {
+      const road = prev.roads.find((r) => r.id === roadId);
+      if (!road) return prev;
+      return {
+        ...prev,
+        nodes: prev.nodes.map((n) =>
+          n.id === road.fromNodeId || n.id === road.toNodeId
+            ? { ...n, x: n.x + dx, z: n.z + dz }
+            : n,
+        ),
+        roads: prev.roads.map((r) =>
+          r.id === roadId && r.splicePoints
+            ? { ...r, splicePoints: r.splicePoints.map((pt) => ({ x: pt.x + dx, z: pt.z + dz })) }
+            : r,
+        ),
+      };
+    }, false);
+  }, [setNetwork]);
+
   const handleMoveIsland = useCallback((islandId: string, x: number, z: number) => {
     setNetwork((prev) => ({
       ...prev,
@@ -1172,6 +1199,7 @@ export default function App() {
   const handleNewProject = useCallback(() => {
     const blank = createBlankNetwork();
     setNetworkState(blank);
+    setStartupBannerOpen(false);
     setUndoStack([]);
     setRedoStack([]);
     simRef.current.updateNetwork(blank, false);
@@ -1205,6 +1233,7 @@ export default function App() {
     }
     const blank = createBlankNetwork();
     setNetworkState(blank);
+    setStartupBannerOpen(true);
     setUndoStack([]);
     setRedoStack([]);
     simRef.current.updateNetwork(blank, false);
@@ -1668,6 +1697,7 @@ export default function App() {
               onAddIsland={handleAddIsland}
               onCycleMedian={handleCycleMedian}
               onMoveNode={handleMoveNode}
+              onMoveRoad={handleMoveRoad}
               onMoveIsland={handleMoveIsland}
               onPlaceItem={handlePlaceItem}
               onAddRiverPoint={handleAddRiverPoint}
@@ -1730,6 +1760,7 @@ export default function App() {
                 onAddIsland={handleAddIsland}
                 onCycleMedian={handleCycleMedian}
                 onMoveNode={handleMoveNode}
+              onMoveRoad={handleMoveRoad}
                 onMoveIsland={handleMoveIsland}
                 onPlaceItem={handlePlaceItem}
                 onAddRiverPoint={handleAddRiverPoint}
@@ -1760,6 +1791,32 @@ export default function App() {
                 showStreetNames={showStreetNames}
                 onToggleStreetNames={handleToggleStreetNames}
               />
+            </div>
+          )}
+
+          {/* Blank-Mode Startup Card (New Project / Open Project) */}
+          {startupBannerOpen && network.roads.length === 0 && (
+            <div className="pointer-events-auto absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-slate-300 bg-white/95 px-4 py-3 shadow-lg">
+              <div className="pr-2">
+                <div className="text-xs font-bold text-slate-900">CorSim Blank Workspace</div>
+                <div className="text-[11px] text-slate-500">
+                  Start drawing roads or open an existing project file.
+                </div>
+              </div>
+              <button
+                onClick={handleNewProject}
+                className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                New Project
+              </button>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Open Project
+              </button>
             </div>
           )}
 
