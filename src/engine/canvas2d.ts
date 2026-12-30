@@ -1571,6 +1571,21 @@ function drawRoadMedian(
       strokeRoadCurveLine(ctx, geom, startD, endD, -medianHalf);
       strokeRoadCurveLine(ctx, geom, startD, endD, medianHalf);
     }
+    if (road.medianPoints && road.medianPoints.length > 0) {
+      for (const mp of road.medianPoints) {
+        const sp = sampleRoadAt(geom, mp.x);
+        for (const sgn of [-1, 1]) {
+          const hx = sp.x + sp.rx * mp.z * sgn;
+          const hz = sp.z + sp.rz * mp.z * sgn;
+          ctx.fillStyle = '#0ea5e9';
+          ctx.strokeStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(hx, hz, hr * 0.68, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
     // Median width drag handles (available when median is selected OR road with median is selected)
     if (isMedianSelected || road.medianType !== 'none') {
       const handleOff = Math.max(0.55, medianHalf);
@@ -1707,7 +1722,13 @@ function drawTrafficIsland(
     const w = hw + pad;
     const rr = Math.min(l, w, r + pad * 0.6);
     ctx.beginPath();
-    if (island.shape === 'triangle') {
+    if (island.points && island.points.length >= 3) {
+      ctx.moveTo(island.points[0].x, island.points[0].z);
+      for (let i = 1; i < island.points.length; i++) {
+        ctx.lineTo(island.points[i].x, island.points[i].z);
+      }
+      ctx.closePath();
+    } else if (island.shape === 'triangle') {
       ctx.moveTo(l, 0);
       ctx.quadraticCurveTo(l * 0.2, -w, -l, -w * 0.9);
       ctx.quadraticCurveTo(-l - rr * 0.25, 0, -l, w * 0.9);
@@ -1783,6 +1804,16 @@ function drawTrafficIsland(
     for (const [hx, hz] of [[-hl, 0], [hl, 0], [0, -hw], [0, hw]]) {
       ctx.fillRect(hx - hr * 0.6, hz - hr * 0.6, hr * 1.2, hr * 1.2);
       ctx.strokeRect(hx - hr * 0.6, hz - hr * 0.6, hr * 1.2, hr * 1.2);
+    }
+    if (island.points && island.points.length >= 3) {
+      ctx.fillStyle = '#0ea5e9';
+      ctx.strokeStyle = '#ffffff';
+      for (const pt of island.points) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.z, hr * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
     // Rotation knob
     ctx.beginPath();
@@ -2736,6 +2767,16 @@ function drawStreetAsset2D(
           ctx.strokeRect(-hr * 0.55, hz - hr * 0.55, hr * 1.1, hr * 1.1);
         }
       }
+      if (asset.points && asset.points.length >= 3) {
+        ctx.fillStyle = '#0ea5e9';
+        ctx.strokeStyle = '#ffffff';
+        for (const pt of asset.points) {
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.z, hr * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
       // Rotation knob extending past +X endpoint
       const rotX = hl + Math.max(2.4, px * 13);
       ctx.beginPath();
@@ -2824,8 +2865,19 @@ function drawStreetAsset2D(
       ctx.strokeStyle = '#facc15';
       ctx.lineWidth = Math.max(0.28, px * 1.4);
       ctx.setLineDash([1.2, 0.8]);
-      ctx.fillRect(-len * 0.5, -wid * 0.5, len, wid);
-      ctx.strokeRect(-len * 0.5, -wid * 0.5, len, wid);
+      if (asset.points && asset.points.length >= 3) {
+        ctx.beginPath();
+        ctx.moveTo(asset.points[0].x, asset.points[0].z);
+        for (let i = 1; i < asset.points.length; i++) {
+          ctx.lineTo(asset.points[i].x, asset.points[i].z);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(-len * 0.5, -wid * 0.5, len, wid);
+        ctx.strokeRect(-len * 0.5, -wid * 0.5, len, wid);
+      }
       ctx.setLineDash([]);
       ctx.fillStyle = '#facc15';
       ctx.font = '800 1.4px "IBM Plex Mono", monospace';
@@ -2862,8 +2914,19 @@ function drawStreetAsset2D(
       ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
       ctx.strokeStyle = standard === 'SADC' ? '#f8fafc' : '#e2e8f0';
       ctx.lineWidth = Math.max(0.2, px);
-      ctx.fillRect(-len * 0.5, -1.35, len, 2.7);
-      ctx.strokeRect(-len * 0.5, -1.35, len, 2.7);
+      if (asset.points && asset.points.length >= 3) {
+        ctx.beginPath();
+        ctx.moveTo(asset.points[0].x, asset.points[0].z);
+        for (let i = 1; i < asset.points.length; i++) {
+          ctx.lineTo(asset.points[i].x, asset.points[i].z);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(-len * 0.5, -1.35, len, 2.7);
+        ctx.strokeRect(-len * 0.5, -1.35, len, 2.7);
+      }
       for (let i = 1; i < bays; i++) {
         const bx = -len * 0.5 + i * bw;
         ctx.beginPath();
@@ -3064,6 +3127,14 @@ function drawConnectors2D(ctx: CanvasRenderingContext2D, sim: TrafficSimulation,
       ctx.lineTo(mx + Math.cos(ang - 2.4) * dotR, mz + Math.sin(ang - 2.4) * dotR);
       ctx.closePath();
       ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(0.16, px * 0.95);
+      ctx.beginPath();
+      ctx.arc(mx, mz, dotR * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
       // Snapped start (stopline) & end (lane mouth) anchor dots
       ctx.beginPath();

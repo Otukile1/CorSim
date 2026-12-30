@@ -1365,6 +1365,17 @@ export class TrafficSimulation {
           p2 = { x: p3.x - Math.cos(endPos.heading) * pull, z: p3.z - Math.sin(endPos.heading) * pull };
         }
 
+        const connId = `${nextNode.id}:${geom.road.id}:${v.direction}:${v.laneIndex}->${chosen.roadId}:${chosen.direction}:${nextLane}`;
+        const connOv = nextNode.connectorOverrides?.[connId];
+        if (connOv) {
+          if (connOv.p0) { p0.x = connOv.p0.x; p0.z = connOv.p0.z; }
+          if (connOv.p3) { p3.x = connOv.p3.x; p3.z = connOv.p3.z; }
+          if (connOv.mid) {
+            p1 = { x: connOv.mid.x - (p3.x - p0.x) * 0.18, z: connOv.mid.z - (p3.z - p0.z) * 0.18 };
+            p2 = { x: connOv.mid.x + (p3.x - p0.x) * 0.18, z: connOv.mid.z + (p3.z - p0.z) * 0.18 };
+          }
+        }
+
         v.inIntersectionId = nextNode.id;
         v.intersectionProgress = 0;
         v.intersectionDuration = approxBezierLength(p0, p1, p2, p3, 14);

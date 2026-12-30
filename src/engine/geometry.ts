@@ -1076,8 +1076,19 @@ export function computeNodeConnectors(
           p2 = { x: p3.x - Math.cos(endPos.heading) * pull, z: p3.z - Math.sin(endPos.heading) * pull };
         }
 
+        const cid = `${node.id}:${inG.road.id}:${inDir}:${inL}->${out.geom.road.id}:${out.dir}:${outL}`;
+        const ov = node.connectorOverrides?.[cid];
+        const finalP0 = ov?.p0 ?? p0;
+        const finalP3 = ov?.p3 ?? p3;
+        let finalP1 = p1;
+        let finalP2 = p2;
+        if (ov?.mid) {
+          finalP1 = { x: ov.mid.x - (finalP3.x - finalP0.x) * 0.18, z: ov.mid.z - (finalP3.z - finalP0.z) * 0.18 };
+          finalP2 = { x: ov.mid.x + (finalP3.x - finalP0.x) * 0.18, z: ov.mid.z + (finalP3.z - finalP0.z) * 0.18 };
+        }
+
         connectors.push({
-          id: `${node.id}:${inG.road.id}:${inDir}:${inL}->${out.geom.road.id}:${out.dir}:${outL}`,
+          id: cid,
           nodeId: node.id,
           fromRoadId: inG.road.id,
           fromDir: inDir,
@@ -1086,10 +1097,10 @@ export function computeNodeConnectors(
           toDir: out.dir,
           toLane: outL,
           turn: out.turn,
-          p0,
-          p1,
-          p2,
-          p3,
+          p0: finalP0,
+          p1: finalP1,
+          p2: finalP2,
+          p3: finalP3,
         });
       }
     }
