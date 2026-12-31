@@ -191,6 +191,7 @@ export interface LaneConfig {
   width?: number; // individual lane width (m), falls back to road.laneWidth
   storageLength?: number; // dedicated turn-bay pocket storage length (m)
   laneLengthM?: number; // explicit lane length (m)
+  shortLaneLengthM?: number; // tapered short-lane bay length displayed on schematic plan (e.g. 60, 70, 80)
   laneKind?: LaneConfigKind; // full length, short, short with parking
   laneType?: LaneTypeKind; // normal, slip/bypass low angle, slip/bypass high angle
   baseSatFlow?: number; // basic lane saturation flow (pcu/h), default 1900
@@ -618,6 +619,7 @@ export interface TrafficNetwork {
   vehicleLengthVariance?: number; // 0..0.3 random per-vehicle length variance
   showStreetNames?: boolean; // toggle street name labels in 2D and 3D views
   showConnectors?: boolean; // show intersection/road-join connectors (hide when running)
+  schematicLayout?: boolean; // clean white CAD schematic intersection rendering
   simPhases?: SimulationPhaseConfig; // Warm-up, Analysis (4x15m), Cool-down
   fourStep?: FourStepConfig;
 }
