@@ -1596,6 +1596,23 @@ export default function App() {
           >
             <span>{network.standard ?? 'SADC'}</span>
           </button>
+		  
+		  <button
+            onClick={() =>
+              setNetwork((n) => ({
+                ...n,
+                schematicLayout: !n.schematicLayout,
+              }))
+            }
+            className={`hidden items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors md:flex ${
+              network.schematicLayout
+                ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+            title="Switch between Realistic Asphalt and Clean CAD Schematic Layout"
+          >
+            <span>{network.schematicLayout ? 'CAD Plan' : 'Asphalt'}</span>
+          </button>
 
           <button
             onClick={() =>
