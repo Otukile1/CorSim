@@ -46,16 +46,9 @@ import {
   LOS_COLORS,
   NETWORK_PRESETS,
 } from './data/presets';
-import {
-  buildRoadGeometryMap,
-  distanceToRoad,
-  getBusBayShapePoints,
-  getRoadOuterEdgeDistance,
-  insertSplicePointOrdered,
-  snapBusStopToRoad,
-} from './engine/geometry';
+import { buildRoadGeometryMap, insertSplicePointOrdered, snapBusStopToRoad } from './engine/geometry';
 import { optimizeSignalPlanWebster } from './engine/hcm';
-import { detectAndSplitCrossings } from './engine/analysis';
+import { detectAndSplitCrossings, splitRoadAtPoint } from './engine/analysis';
 import { downloadKML, downloadKMZ } from './engine/kmlExport';
 import {
   addOverpassInterchange,
@@ -79,6 +72,7 @@ import {
   RoadSegment,
   SelectionTarget,
   SignalPlan,
+  ConnectorOverride,
   SimulationSnapshot,
   SiteDisplayMode,
   StreetAsset,
@@ -118,8 +112,7 @@ function formatClock(sec: number): string {
 }
 
 export default function App() {
-  const [network, setNetworkState] = useState<TrafficNetwork>(() => createBlankNetwork());
-  const [startupBannerOpen, setStartupBannerOpen] = useState<boolean>(true);
+  const [network, setNetworkState] = useState<TrafficNetwork>(() => loadInitialNetwork());
   const [undoStack, setUndoStack] = useState<TrafficNetwork[]>([]);
   const [redoStack, setRedoStack] = useState<TrafficNetwork[]>([]);
   const [networkVersion, setNetworkVersion] = useState(0);
@@ -147,57 +140,51 @@ export default function App() {
   const [simSpeed, setSimSpeed] = useState(1);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const networkRef = useRef<TrafficNetwork>(network);
-  networkRef.current = network;
-  const undoStackRef = useRef<TrafficNetwork[]>(undoStack);
-  undoStackRef.current = undoStack;
-  const redoStackRef = useRef<TrafficNetwork[]>(redoStack);
-  redoStackRef.current = redoStack;
+  const skipUndoRef = useRef(false);
+  const lastUndoPushRef = useRef(0);
 
   const setNetwork = useCallback(
     (action: React.SetStateAction<TrafficNetwork>, recordUndo = true) => {
-      const prev = networkRef.current;
-      const next =
-        typeof action === 'function'
-          ? (action as (p: TrafficNetwork) => TrafficNetwork)(prev)
-          : action;
-      if (next === prev) return;
-      if (recordUndo) {
-        setUndoStack((stk) => [...stk.slice(-49), cloneNetwork(prev)]);
-        setRedoStack([]);
-      }
-      setStartupBannerOpen(false);
-      networkRef.current = next;
-      setNetworkState(next);
+      setNetworkState((prev) => {
+        const next = typeof action === 'function' ? (action as (p: TrafficNetwork) => TrafficNetwork)(prev) : action;
+        if (next === prev) return prev;
+        if (recordUndo && !skipUndoRef.current) {
+          const now = Date.now();
+          if (now - lastUndoPushRef.current > 220) {
+            setUndoStack((stk) => [...stk.slice(-39), cloneNetwork(prev)]);
+            setRedoStack([]);
+            lastUndoPushRef.current = now;
+          }
+        }
+        return next;
+      });
     },
     [],
   );
 
   const handleUndo = useCallback(() => {
-    const stk = undoStackRef.current;
-    if (stk.length === 0) return;
-    const prevNet = stk[stk.length - 1];
-    const current = networkRef.current;
-    setRedoStack((r) => [...r.slice(-49), cloneNetwork(current)]);
-    setUndoStack(stk.slice(0, -1));
-    networkRef.current = prevNet;
-    setNetworkState(prevNet);
-    setSelection(null);
-    setSelections([]);
-  }, []);
+    setUndoStack((stk) => {
+      if (stk.length === 0) return stk;
+      const prevNet = stk[stk.length - 1];
+      setRedoStack((r) => [...r.slice(-39), cloneNetwork(network)]);
+      skipUndoRef.current = true;
+      setNetworkState(prevNet);
+      window.setTimeout(() => { skipUndoRef.current = false; }, 0);
+      return stk.slice(0, -1);
+    });
+  }, [network]);
 
   const handleRedo = useCallback(() => {
-    const stk = redoStackRef.current;
-    if (stk.length === 0) return;
-    const nextNet = stk[stk.length - 1];
-    const current = networkRef.current;
-    setUndoStack((u) => [...u.slice(-49), cloneNetwork(current)]);
-    setRedoStack(stk.slice(0, -1));
-    networkRef.current = nextNet;
-    setNetworkState(nextNet);
-    setSelection(null);
-    setSelections([]);
-  }, []);
+    setRedoStack((stk) => {
+      if (stk.length === 0) return stk;
+      const nextNet = stk[stk.length - 1];
+      setUndoStack((u) => [...u.slice(-39), cloneNetwork(network)]);
+      skipUndoRef.current = true;
+      setNetworkState(nextNet);
+      window.setTimeout(() => { skipUndoRef.current = false; }, 0);
+      return stk.slice(0, -1);
+    });
+  }, [network]);
 
   const simRef = useRef<TrafficSimulation>(null as unknown as TrafficSimulation);
   if (!simRef.current) {
@@ -409,14 +396,7 @@ export default function App() {
   const handleUpdateRoad = useCallback((roadId: string, patch: Partial<RoadSegment>) => {
     setNetwork((prev) => ({
       ...prev,
-      roads: prev.roads.map((r) => {
-        if (r.id !== roadId) return r;
-        const next = { ...r, ...patch };
-        if ('slipLaneLengthM' in patch && !('slipLanePoints' in patch)) {
-          next.slipLanePoints = undefined;
-        }
-        return next;
-      }),
+      roads: prev.roads.map((r) => (r.id === roadId ? { ...r, ...patch } : r)),
     }));
   }, []);
 
@@ -507,17 +487,7 @@ export default function App() {
   const handleUpdateIsland = useCallback((islandId: string, patch: Partial<TrafficIsland>) => {
     setNetwork((prev) => ({
       ...prev,
-      islands: prev.islands.map((i) => {
-        if (i.id !== islandId) return i;
-        const next = { ...i, ...patch };
-        if ('shape' in patch && !('points' in patch)) next.points = undefined;
-        else if (i.points && !('points' in patch) && ('length' in patch || 'width' in patch)) {
-          const scaleX = next.length / Math.max(0.1, i.length);
-          const scaleZ = next.width / Math.max(0.1, i.width);
-          next.points = i.points.map((point) => ({ x: point.x * scaleX, z: point.z * scaleZ }));
-        }
-        return next;
-      }),
+      islands: prev.islands.map((i) => (i.id === islandId ? { ...i, ...patch } : i)),
     }));
   }, []);
 
@@ -553,7 +523,7 @@ export default function App() {
       toNodeId: string,
       customName?: string,
       splicePoints?: { x: number; z: number }[],
-      suppressAutoIntersect = false,
+      skipAutoIntersect?: boolean,
     ) => {
       setNetwork((prev) => {
         const exists = prev.roads.some(
@@ -562,8 +532,11 @@ export default function App() {
             (r.fromNodeId === toNodeId && r.toNodeId === fromNodeId),
         );
         if (exists) return prev;
+        const fromNode = prev.nodes.find((n) => n.id === fromNodeId);
+        const toNode = prev.nodes.find((n) => n.id === toNodeId);
+        const newRoadId = `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
         const newRoad: RoadSegment = {
-          id: `r_${Date.now().toString(36)}`,
+          id: newRoadId,
           name: customName?.trim() || `New Rd ${prev.roads.length + 1}`,
           fromNodeId,
           toNodeId,
@@ -571,8 +544,6 @@ export default function App() {
           lanesBackward: 0,
           oneWay: 'forward',
           laneWidth: 3.5,
-          laneDividerStyle: 'broken',
-          centerLineStyle: 'broken',
           speedLimitKmh: 50,
           shoulderWidth: 0.6,
           medianType: 'none',
@@ -585,8 +556,8 @@ export default function App() {
           volumeBackward: 0,
           turnSplitForward: { left: 20, through: 60, right: 20 },
           turnSplitBackward: { left: 20, through: 60, right: 20 },
-          hasCrosswalkFrom: false,
-          hasCrosswalkTo: false,
+          hasCrosswalkFrom: Boolean(fromNode && fromNode.controlType !== 'external' && fromNode.controlType !== 'roundabout'),
+          hasCrosswalkTo: Boolean(toNode && toNode.controlType !== 'external' && toNode.controlType !== 'roundabout'),
           hasSplitterFrom: false,
           hasSplitterTo: false,
           leftTurnPocketFrom: false,
@@ -594,76 +565,68 @@ export default function App() {
           gradePercent: 0,
           splicePoints: splicePoints && splicePoints.length > 0 ? splicePoints : undefined,
         };
-        let roads = [...prev.roads];
-        const junctionNodeIds = new Set<string>();
-        const stamp = Date.now().toString(36);
-        for (const nodeId of new Set([fromNodeId, toNodeId])) {
-          const node = prev.nodes.find((n) => n.id === nodeId);
-          if (!node) continue;
-          const geoms = buildRoadGeometryMap({ ...prev, roads });
-          let closest:
-            | { roadId: string; along: number; distance: number; length: number; trimFrom: number; trimTo: number }
-            | undefined;
-          for (const geom of geoms.values()) {
-            if (geom.road.fromNodeId === nodeId || geom.road.toNodeId === nodeId) continue;
-            const hit = distanceToRoad(geom, node.x, node.z);
-            if (
-              hit.dist <= 2.5 &&
-              hit.along > Math.max(4, geom.trimFrom + 2) &&
-              hit.along < geom.length - Math.max(4, geom.trimTo + 2) &&
-              (!closest || hit.dist < closest.distance)
-            ) {
-              closest = {
-                roadId: geom.road.id,
-                along: hit.along,
-                distance: hit.dist,
-                length: geom.length,
-                trimFrom: geom.trimFrom,
-                trimTo: geom.trimTo,
-              };
-            }
+        const nextNodes = prev.nodes.map((n) => {
+          if (n.id !== fromNodeId && n.id !== toNodeId) return n;
+          const legCount = prev.roads.filter((r) => r.fromNodeId === n.id || r.toNodeId === n.id).length + 1;
+          if (n.controlType === 'external' && legCount >= 3) {
+            return { ...n, controlType: 'yield' as const, showConnectors: true, cornerStyle: 'bell_mouth' as const, tactileCurbs: true };
           }
-          const split = closest;
-          if (!split) continue;
-          const geom = geoms.get(split.roadId);
-          if (!geom) continue;
-          const oldRoad = geom.road;
-          const beforeSplices = (oldRoad.splicePoints || []).filter(
-            (pt) => distanceToRoad(geom, pt.x, pt.z).along < split.along,
-          );
-          const afterSplices = (oldRoad.splicePoints || []).filter(
-            (pt) => distanceToRoad(geom, pt.x, pt.z).along >= split.along,
-          );
-          roads = roads.filter((road) => road.id !== oldRoad.id);
-          roads.push(
-            {
-              ...oldRoad,
-              id: `${oldRoad.id}_t${stamp}_a`,
-              toNodeId: nodeId,
-              splicePoints: beforeSplices.length ? beforeSplices : undefined,
-              hasCrosswalkTo: true,
-            },
-            {
-              ...oldRoad,
-              id: `${oldRoad.id}_t${stamp}_b`,
-              fromNodeId: nodeId,
-              splicePoints: afterSplices.length ? afterSplices : undefined,
-              hasCrosswalkFrom: true,
-            },
-          );
-          junctionNodeIds.add(nodeId);
-        }
-        const nodes = prev.nodes.map((node) =>
-          junctionNodeIds.has(node.id) && node.controlType === 'external'
-            ? { ...node, controlType: 'awsc' as const }
-            : node,
-        );
-        const nextNet: TrafficNetwork = { ...prev, nodes, roads: [...roads, newRoad] };
-        if (prev.autoIntersect !== false && !suppressAutoIntersect) {
+          if (n.legPriorities && !(newRoadId in n.legPriorities) && Object.values(n.legPriorities).includes('major')) {
+            return { ...n, legPriorities: { ...n.legPriorities, [newRoadId]: 'yield' as const } };
+          }
+          return n;
+        });
+        const nextNet: TrafficNetwork = { ...prev, nodes: nextNodes, roads: [...prev.roads, newRoad] };
+        if (!skipAutoIntersect && prev.autoIntersect !== false) {
           return detectAndSplitCrossings(nextNet).network;
         }
         return nextNet;
       });
+    },
+    [],
+  );
+
+  const handleSplitRoadAtPoint = useCallback(
+    (roadId: string, wx: number, wz: number): string | null => {
+      const baseNet = simRef.current.network;
+      const res = splitRoadAtPoint(baseNet, roadId, wx, wz);
+      if (!res) return null;
+      setNetwork(res.network);
+      return res.nodeId;
+    },
+    [],
+  );
+
+  const handleMoveRoad = useCallback(
+    (
+      roadId: string,
+      dx: number,
+      dz: number,
+      origPositions: {
+        fromId: string;
+        toId: string;
+        from: { x: number; z: number };
+        to: { x: number; z: number };
+        splices: { x: number; z: number }[];
+      },
+    ) => {
+      setNetwork((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => {
+          if (n.id === origPositions.fromId) {
+            return { ...n, x: origPositions.from.x + dx, z: origPositions.from.z + dz };
+          }
+          if (n.id === origPositions.toId) {
+            return { ...n, x: origPositions.to.x + dx, z: origPositions.to.z + dz };
+          }
+          return n;
+        }),
+        roads: prev.roads.map((r) =>
+          r.id === roadId && origPositions.splices.length > 0
+            ? { ...r, splicePoints: origPositions.splices.map((pt) => ({ x: pt.x + dx, z: pt.z + dz })) }
+            : r,
+        ),
+      }));
     },
     [],
   );
@@ -702,7 +665,8 @@ export default function App() {
             const rz = ux;
             const sign = side === 'right' ? 1 : -1;
             const backDist = Math.min(len * 0.45, geom.trimTo + 7.5);
-            const latDist = getRoadOuterEdgeDistance(geom, sign) + 0.95;
+            const sideEdge = sign === 1 ? geom.rightHalfWidth : geom.leftHalfWidth;
+            const latDist = sideEdge + 0.95;
             nextIslands = [
               ...prev.islands,
               {
@@ -710,6 +674,7 @@ export default function App() {
                 name: `${road.name} Slip Island`,
                 type: 'channelization',
                 shape: 'triangle',
+                channelizedStyle: true,
                 x: toNode.x - ux * backDist + rx * sign * latDist,
                 z: toNode.z - uz * backDist + rz * sign * latDist,
                 length: 6.2,
@@ -845,26 +810,6 @@ export default function App() {
     }));
   }, []);
 
-  const handleMoveRoad = useCallback((roadId: string, dx: number, dz: number) => {
-    setNetwork((prev) => {
-      const road = prev.roads.find((r) => r.id === roadId);
-      if (!road) return prev;
-      return {
-        ...prev,
-        nodes: prev.nodes.map((n) =>
-          n.id === road.fromNodeId || n.id === road.toNodeId
-            ? { ...n, x: n.x + dx, z: n.z + dz }
-            : n,
-        ),
-        roads: prev.roads.map((r) =>
-          r.id === roadId && r.splicePoints
-            ? { ...r, splicePoints: r.splicePoints.map((pt) => ({ x: pt.x + dx, z: pt.z + dz })) }
-            : r,
-        ),
-      };
-    }, false);
-  }, [setNetwork]);
-
   const handleMoveIsland = useCallback((islandId: string, x: number, z: number) => {
     setNetwork((prev) => ({
       ...prev,
@@ -952,7 +897,8 @@ export default function App() {
                   : undefined,
           fenceStyle: type === 'fence' ? 'palisade' : undefined,
           width: type === 'bus_stop' ? 3.4 : undefined,
-          points: type === 'bus_stop' ? getBusBayShapePoints(16, 3.4) : undefined,
+          taperInM: type === 'bus_stop' ? 4.5 : undefined,
+          taperOutM: type === 'bus_stop' ? 4.5 : undefined,
           waitingCount: type === 'bus_stop' ? 3 : undefined,
           mergedWithRoad: type === 'bus_stop' ? true : undefined,
           height:
@@ -1194,6 +1140,27 @@ export default function App() {
           ),
         };
       }
+      if (target.kind === 'connector') {
+        const parts = target.id.split('->');
+        const left = (parts[0] || '').split(':');
+        const right = (parts[1] || '').split(':');
+        const ov: ConnectorOverride = {
+          id: target.id,
+          nodeId: left[0] || '',
+          fromRoadId: left[1] || '',
+          fromDir: (left[2] === 'backward' ? 'backward' : 'forward'),
+          fromLane: Number(left[3] || 0),
+          toRoadId: right[0] || '',
+          toDir: (right[1] === 'backward' ? 'backward' : 'forward'),
+          toLane: Number(right[2] || 0),
+          deleted: true,
+        };
+        const list = [...(prev.connectorOverrides || [])];
+        const idx = list.findIndex((x) => x.id === ov.id);
+        if (idx >= 0) list[idx] = { ...list[idx], deleted: true };
+        else list.push(ov);
+        return { ...prev, connectorOverrides: list };
+      }
       if (target.kind === 'road') {
         const nextRoads = prev.roads.filter((r) => r.id !== target.id);
         const usedNodes = new Set<string>();
@@ -1291,7 +1258,6 @@ export default function App() {
   const handleNewProject = useCallback(() => {
     const blank = createBlankNetwork();
     setNetworkState(blank);
-    setStartupBannerOpen(false);
     setUndoStack([]);
     setRedoStack([]);
     simRef.current.updateNetwork(blank, false);
@@ -1325,7 +1291,6 @@ export default function App() {
     }
     const blank = createBlankNetwork();
     setNetworkState(blank);
-    setStartupBannerOpen(true);
     setUndoStack([]);
     setRedoStack([]);
     simRef.current.updateNetwork(blank, false);
@@ -1596,23 +1561,6 @@ export default function App() {
           >
             <span>{network.standard ?? 'SADC'}</span>
           </button>
-		  
-		  <button
-            onClick={() =>
-              setNetwork((n) => ({
-                ...n,
-                schematicLayout: !n.schematicLayout,
-              }))
-            }
-            className={`hidden items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors md:flex ${
-              network.schematicLayout
-                ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-            title="Switch between Realistic Asphalt and Clean CAD Schematic Layout"
-          >
-            <span>{network.schematicLayout ? 'CAD Plan' : 'Asphalt'}</span>
-          </button>
 
           <button
             onClick={() =>
@@ -1803,10 +1751,12 @@ export default function App() {
               onDeleteMultiple={handleDeleteMultiple}
               onAddNode={handleAddNode}
               onConnectRoad={handleConnectRoad}
+              onSplitRoadAtPoint={handleSplitRoadAtPoint}
+              onAutoSplitIntersections={handleSplitCrossings}
+              onMoveRoad={handleMoveRoad}
               onAddIsland={handleAddIsland}
               onCycleMedian={handleCycleMedian}
               onMoveNode={handleMoveNode}
-              onMoveRoad={handleMoveRoad}
               onMoveIsland={handleMoveIsland}
               onPlaceItem={handlePlaceItem}
               onAddRiverPoint={handleAddRiverPoint}
@@ -1866,10 +1816,12 @@ export default function App() {
                 onDeleteMultiple={handleDeleteMultiple}
                 onAddNode={handleAddNode}
                 onConnectRoad={handleConnectRoad}
+                onSplitRoadAtPoint={handleSplitRoadAtPoint}
+                onAutoSplitIntersections={handleSplitCrossings}
+                onMoveRoad={handleMoveRoad}
                 onAddIsland={handleAddIsland}
                 onCycleMedian={handleCycleMedian}
                 onMoveNode={handleMoveNode}
-              onMoveRoad={handleMoveRoad}
                 onMoveIsland={handleMoveIsland}
                 onPlaceItem={handlePlaceItem}
                 onAddRiverPoint={handleAddRiverPoint}
@@ -1882,6 +1834,27 @@ export default function App() {
                 onInsertSplicePoint={handleInsertSplicePoint}
                 onMoveSplicePoint={handleMoveSplicePoint}
                 onDeleteSplicePoint={handleDeleteSplicePoint}
+                onUpdateConnector={(ov) =>
+                  setNetwork((prev) => {
+                    const list = [...(prev.connectorOverrides || [])];
+                    const idx = list.findIndex((x) => x.id === ov.id);
+                    if (idx >= 0) list[idx] = ov;
+                    else list.push(ov);
+                    return { ...prev, connectorOverrides: list };
+                  })
+                }
+                onResetConnector={(id) =>
+                  setNetwork((prev) => ({
+                    ...prev,
+                    connectorOverrides: (prev.connectorOverrides || []).filter((x) => x.id !== id),
+                  }))
+                }
+                onRestoreNodeConnectors={(nodeId) =>
+                  setNetwork((prev) => ({
+                    ...prev,
+                    connectorOverrides: (prev.connectorOverrides || []).filter((x) => x.nodeId !== nodeId),
+                  }))
+                }
                 networkVersion={networkVersion}
                 losMode={losMode}
                 siteDisplayMode={siteDisplayMode}
@@ -1903,33 +1876,7 @@ export default function App() {
             </div>
           )}
 
-          {/* Blank-Mode Startup Card (New Project / Open Project) */}
-          {startupBannerOpen && network.roads.length === 0 && (
-            <div className="pointer-events-auto absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-slate-300 bg-white/95 px-4 py-3 shadow-lg">
-              <div className="pr-2">
-                <div className="text-xs font-bold text-slate-900">CorSim Blank Workspace</div>
-                <div className="text-[11px] text-slate-500">
-                  Start drawing roads or open an existing project file.
-                </div>
-              </div>
-              <button
-                onClick={handleNewProject}
-                className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                <FilePlus2 className="h-3.5 w-3.5" />
-                New Project
-              </button>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-                Open Project
-              </button>
-            </div>
-          )}
-
-          {/* Variable Site Display Legend (visible when any SIDRA display mode is active) */}
+          {/* Variable Site Display Legend (visible when any display mode is active) */}
           {losMode && (
             <div className="absolute bottom-13 left-3 flex flex-col gap-1 rounded-lg border border-slate-300 bg-white/95 px-3 py-2 text-[11px] shadow-sm">
               <div className="flex items-center justify-between gap-4">
@@ -2101,6 +2048,27 @@ export default function App() {
             onOpenGlobePicker={() => setGlobePickerOpen(true)}
             onAddSlipLane={handleAddSlipLane}
             onOpenCrossSection={(rid) => setCrossSectionRoadId(rid)}
+            onUpdateConnector={(ov) =>
+              setNetwork((prev) => {
+                const list = [...(prev.connectorOverrides || [])];
+                const idx = list.findIndex((x) => x.id === ov.id);
+                if (idx >= 0) list[idx] = ov;
+                else list.push(ov);
+                return { ...prev, connectorOverrides: list };
+              })
+            }
+            onResetConnector={(id) =>
+              setNetwork((prev) => ({
+                ...prev,
+                connectorOverrides: (prev.connectorOverrides || []).filter((x) => x.id !== id),
+              }))
+            }
+            onRestoreNodeConnectors={(nodeId) =>
+              setNetwork((prev) => ({
+                ...prev,
+                connectorOverrides: (prev.connectorOverrides || []).filter((x) => x.nodeId !== nodeId),
+              }))
+            }
           />
         )}
       </div>
@@ -2131,6 +2099,7 @@ export default function App() {
           <CrossSectionModal
             road={road}
             network={network}
+            onUpdateRoad={(patch) => handleUpdateRoad(road.id, patch)}
             onClose={() => setCrossSectionRoadId(null)}
           />
         );

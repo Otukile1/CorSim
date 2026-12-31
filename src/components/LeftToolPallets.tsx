@@ -1,28 +1,13 @@
 import React, { useState } from 'react';
 import {
   Bird,
-  Building2,
-  Bus,
   ChevronRight,
-  Columns2,
-  CornerDownRight,
   Eye,
   EyeOff,
-  Fence,
-  GitBranch,
   Hand,
-  Home,
-  Layers,
   MousePointer2,
   PersonStanding,
-  Ruler,
-  Signpost,
-  Sparkles,
-  Spline,
-  Store,
   Trees,
-  Warehouse,
-  Waves,
   X,
 } from 'lucide-react';
 import {
@@ -31,6 +16,26 @@ import {
   PlaceableKind,
   TrafficNetwork,
 } from '../types/traffic';
+import {
+  AutoIslandsIcon,
+  AuxiliaryCadIcon,
+  BridgeIcon,
+  CrossSectionIcon,
+  DemandCadIcon,
+  IntersectionCadIcon,
+  IslandIcon,
+  MedianRoadIcon,
+  MiscCadIcon,
+  PrioritiesIcon,
+  renderAuxiliaryIcon,
+  renderMiscCadIcon,
+  RiverCadIcon,
+  RoadCadIcon,
+  SignalHeadIcon,
+  SignalMastIcon,
+  SlipLaneIcon,
+  SpliceRoadIcon,
+} from './PaletteIcons';
 
 interface LeftToolPalletsProps {
   activeTool: EditorTool;
@@ -47,28 +52,6 @@ interface LeftToolPalletsProps {
   onAddSlipLane?: () => void;
   onOpenCrossSection?: () => void;
 }
-
-/** Custom unmistakable Road SVG icon (two-lane road with dashed centerline) */
-const RoadIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className={className}>
-    <path d="M7 20L10 4" />
-    <path d="M17 20L14 4" />
-    <path d="M12 6v2" />
-    <path d="M12 11v2" />
-    <path d="M12 16v3" />
-  </svg>
-);
-
-/** Custom unmistakable 4-Way Intersection SVG icon */
-const IntersectionIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className={className}>
-    <path d="M9 3v6H3" />
-    <path d="M15 3v6h6" />
-    <path d="M9 21v-6H3" />
-    <path d="M15 21v-6h6" />
-    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
-  </svg>
-);
 
 const AUXILIARY_ITEMS: PlaceableKind[] = [
   { category: 'asset', type: 'bus_stop', label: 'Bus Stop Bay' },
@@ -140,11 +123,11 @@ const MISC_GROUPS: { title: string; items: PlaceableKind[] }[] = [
 ];
 
 const PALLETS: { id: LeftPalletId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'road', label: 'Road', icon: RoadIcon },
-  { id: 'intersection', label: 'Jct', icon: IntersectionIcon },
-  { id: 'auxiliary', label: 'Aux', icon: Bus },
-  { id: 'misc', label: 'Misc', icon: Sparkles },
-  { id: 'demand', label: 'Dem', icon: GitBranch },
+  { id: 'road', label: 'Road', icon: RoadCadIcon },
+  { id: 'intersection', label: 'Jct', icon: IntersectionCadIcon },
+  { id: 'auxiliary', label: 'Aux', icon: AuxiliaryCadIcon },
+  { id: 'misc', label: 'Misc', icon: MiscCadIcon },
+  { id: 'demand', label: 'Dem', icon: DemandCadIcon },
 ];
 
 export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
@@ -180,17 +163,15 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
 
   const showConnectors = network.showConnectors !== false;
 
-  const renderMiscIcon = (type: string) => {
-    if (type.startsWith('house_')) return <Home className="h-3.5 w-3.5 shrink-0" />;
-    if (type.startsWith('warehouse_')) return <Warehouse className="h-3.5 w-3.5 shrink-0" />;
-    if (type.startsWith('shop_') || type === 'supermarket' || type === 'filling_station')
-      return <Store className="h-3.5 w-3.5 shrink-0" />;
-    if (type === 'fence') return <Fence className="h-3.5 w-3.5 shrink-0" />;
-    if (type === 'billboard') return <Signpost className="h-3.5 w-3.5 shrink-0" />;
-    if (type.startsWith('tree_') || type === 'bush' || type === 'grass_patch')
-      return <Trees className="h-3.5 w-3.5 shrink-0" />;
-    return <Building2 className="h-3.5 w-3.5 shrink-0" />;
-  };
+  const renderIconTile = (node: React.ReactNode, darkBg: boolean) => (
+    <span
+      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded ${
+        darkBg ? 'bg-white/95 shadow-sm' : 'bg-slate-100/90 border border-slate-200/70'
+      }`}
+    >
+      {node}
+    </span>
+  );
 
   return (
     <div className="relative flex h-full shrink-0">
@@ -224,13 +205,19 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
               key={id}
               onClick={() => togglePallet(id)}
               title={`${label} Pallet`}
-              className={`flex w-11 flex-col items-center gap-0.5 rounded-md py-1.5 text-[9px] font-semibold transition-colors ${
+              className={`flex w-11 flex-col items-center gap-0.5 rounded-md py-1 text-[9px] font-semibold transition-colors ${
                 active
                   ? 'bg-sky-700 text-white shadow-sm'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              <Icon className="h-4 w-4" />
+              <span
+                className={`flex h-7 w-7 items-center justify-center rounded ${
+                  active ? 'bg-white/95 shadow-xs' : 'bg-slate-50 border border-slate-200/80'
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+              </span>
               <span>{label}</span>
             </button>
           );
@@ -270,68 +257,71 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
           {openPallet === 'road' && (
             <div className="space-y-1.5">
               <p className="text-[10px] leading-snug text-slate-500">
-                New roads start as 1-lane one-way with no median. Left-click adds splice points; right-click finishes the road.
+                Touch or cross roads to auto-build 3-leg or 4-leg intersections. Hold <strong>Ctrl</strong> to skip auto-intersection.
               </p>
               <button
                 onClick={() => onSetTool('road')}
-                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'road' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <RoadIcon className="h-4 w-4" /> Add Road
+                {renderIconTile(<RoadCadIcon className="h-4 w-4" />, activeTool === 'road')} Add Road
               </button>
               <button
                 onClick={() => onSetTool('splice')}
-                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'splice' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <Spline className="h-3.5 w-3.5" /> Curve / Splice Road
+                {renderIconTile(<SpliceRoadIcon className="h-4 w-4" />, activeTool === 'splice')} Curve / Splice Road
               </button>
               <button
                 onClick={() => onSetTool('median')}
-                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'median' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <Columns2 className="h-3.5 w-3.5" /> Toggle Road Median
+                {renderIconTile(<MedianRoadIcon className="h-4 w-4" />, activeTool === 'median')} Toggle Road Median
               </button>
               {onAddSlipLane && (
                 <button
                   onClick={onAddSlipLane}
-                  className="flex w-full items-center gap-2 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-2 text-left text-[11px] font-medium text-sky-900 hover:bg-sky-100"
+                  className="flex w-full items-center gap-2 rounded-md border border-sky-200 bg-sky-50 px-2 py-1.5 text-left text-[11px] font-medium text-sky-900 hover:bg-sky-100"
                 >
-                  <CornerDownRight className="h-3.5 w-3.5" /> Add Slip Lane (+ Island)
+                  {renderIconTile(<SlipLaneIcon className="h-4 w-4" />, false)} Add Slip Lane (+ Island)
                 </button>
               )}
               {onOpenCrossSection && (
                 <button
                   onClick={onOpenCrossSection}
-                  className="flex w-full items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-left text-[11px] font-medium text-slate-800 hover:bg-slate-100"
+                  className="flex w-full items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-left text-[11px] font-medium text-slate-800 hover:bg-slate-100"
                 >
-                  <Ruler className="h-3.5 w-3.5 text-sky-600" /> Road Cross-Section
+                  {renderIconTile(<CrossSectionIcon className="h-4 w-4" />, false)} Road Cross-Section
                 </button>
               )}
               <button
                 onClick={() => onSetTool('island')}
-                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'island' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <Trees className="h-3.5 w-3.5" /> Add Turn / Refuge Island
+                {renderIconTile(<IslandIcon className="h-4 w-4" />, activeTool === 'island')} Add Turn / Refuge Island
               </button>
               <button
                 onClick={onAutoIslands}
-                className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
               >
-                <span>Auto-Generate Islands</span>
+                <span className="flex items-center gap-2">
+                  {renderIconTile(<AutoIslandsIcon className="h-4 w-4" />, false)}
+                  Auto-Generate Islands
+                </span>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </button>
               <button
                 onClick={onOpenInterchange}
-                className="flex w-full items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-left text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
+                className="flex w-full items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-left text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
               >
-                <Layers className="h-3.5 w-3.5" /> Add Bridge / Interchange
+                {renderIconTile(<BridgeIcon className="h-4 w-4" />, false)} Add Bridge / Interchange
               </button>
               <button
                 onClick={onOpenProperties}
@@ -351,43 +341,46 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
               </p>
               <button
                 onClick={() => onSetTool('node')}
-                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'node' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <IntersectionIcon className="h-4 w-4" /> Add Intersection Node
+                {renderIconTile(<IntersectionCadIcon className="h-4 w-4" />, activeTool === 'node')} Add Intersection Node
               </button>
               <button
                 onClick={() => {
                   onSelectPlaceable({ category: 'asset', type: 'signal_mast', label: 'Signal Mast' });
                   onSetTool('place');
                 }}
-                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'place' && activePlaceable.type === 'signal_mast'
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <Signpost className="h-3.5 w-3.5" /> Place Signal Mast
+                {renderIconTile(<SignalMastIcon className="h-4 w-4" />, activeTool === 'place' && activePlaceable.type === 'signal_mast')} Place Signal Mast
               </button>
               <button
                 onClick={() => {
                   onSelectPlaceable({ category: 'asset', type: 'signal_head', label: 'Signal Head' });
                   onSetTool('place');
                 }}
-                className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-[11px] font-medium ${
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'place' && activePlaceable.type === 'signal_head'
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <Signpost className="h-3.5 w-3.5" /> Place Signal Head
+                {renderIconTile(<SignalHeadIcon className="h-4 w-4" />, activeTool === 'place' && activePlaceable.type === 'signal_head')} Place Signal Head
               </button>
               <button
                 onClick={onOpenProperties}
-                className="flex w-full items-center justify-between rounded-md border border-sky-200 bg-sky-50 px-2.5 py-2 text-[11px] font-semibold text-sky-900 hover:bg-sky-100"
+                className="flex w-full items-center justify-between rounded-md border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] font-semibold text-sky-900 hover:bg-sky-100"
               >
-                <span>Priorities &amp; Phases →</span>
+                <span className="flex items-center gap-2">
+                  {renderIconTile(<PrioritiesIcon className="h-4 w-4" />, false)}
+                  Priorities &amp; Phases
+                </span>
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -400,22 +393,26 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
                 Click an item, then click on the 2D canvas to place.
               </p>
               <div className="grid grid-cols-1 gap-1">
-                {AUXILIARY_ITEMS.map((item) => (
-                  <button
-                    key={item.type}
-                    onClick={() => {
-                      onSelectPlaceable(item);
-                      onSetTool('place');
-                    }}
-                    className={`flex items-center justify-between rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
-                      isPlacedActive(item)
-                        ? 'border-emerald-700 bg-emerald-700 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                  </button>
-                ))}
+                {AUXILIARY_ITEMS.map((item) => {
+                  const isActive = isPlacedActive(item);
+                  return (
+                    <button
+                      key={item.type}
+                      onClick={() => {
+                        onSelectPlaceable(item);
+                        onSetTool('place');
+                      }}
+                      className={`flex items-center gap-2 rounded border px-2 py-1 text-left text-[11px] font-medium transition-colors ${
+                        isActive
+                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {renderIconTile(renderAuxiliaryIcon(item.type), isActive)}
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -432,34 +429,37 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
                     {grp.title}
                   </div>
                   <div className="grid grid-cols-1 gap-1">
-                    {grp.items.map((item) => (
-                      <button
-                        key={`${item.category}-${item.type}`}
-                        onClick={() => {
-                          onSelectPlaceable(item);
-                          onSetTool('place');
-                        }}
-                        className={`flex items-center gap-2 rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
-                          isPlacedActive(item)
-                            ? 'border-emerald-700 bg-emerald-700 text-white'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        {renderMiscIcon(item.type)}
-                        <span>{item.label}</span>
-                      </button>
-                    ))}
+                    {grp.items.map((item) => {
+                      const isActive = isPlacedActive(item);
+                      return (
+                        <button
+                          key={`${item.category}-${item.type}`}
+                          onClick={() => {
+                            onSelectPlaceable(item);
+                            onSetTool('place');
+                          }}
+                          className={`flex items-center gap-2 rounded border px-2 py-1 text-left text-[11px] font-medium transition-colors ${
+                            isActive
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {renderIconTile(renderMiscCadIcon(item.type), isActive)}
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ))}
               <div className="space-y-1.5 border-t border-slate-200 pt-2">
                 <button
                   onClick={() => onSetTool('river')}
-                  className={`flex w-full items-center gap-2 rounded border px-2 py-1.5 text-[11px] font-medium ${
+                  className={`flex w-full items-center gap-2 rounded border px-2 py-1 text-[11px] font-medium ${
                     activeTool === 'river' ? 'border-sky-700 bg-sky-700 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <Waves className="h-3.5 w-3.5" /> Draw River Channel
+                  {renderIconTile(<RiverCadIcon className="h-4 w-4" />, activeTool === 'river')} Draw River Channel
                 </button>
                 <button
                   onClick={onAutoLandscape}

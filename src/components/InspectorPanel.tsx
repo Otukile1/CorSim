@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   Upload,
@@ -26,12 +26,12 @@ import {
 } from 'lucide-react';
 import {
   buildRoadGeometryMap,
+  computeNodeConnectors,
   generateAutoCurveSplice,
   generateAutoSCurveSplice,
   generateAutoSubdivideSplice,
   getAllLaneMovements,
   getLaneAllowedMovements,
-  getRoadsideFacilityRange,
   insertSplicePointOrdered,
   sampleRoadAt,
   smoothSplicePointsChaikin,
@@ -47,6 +47,7 @@ import { autoConfigureRoadMedian } from '../engine/world';
 import { MAP_PROVIDER_LABELS } from '../engine/mapTiles';
 import {
   ApproachPriority,
+  ConnectorOverride,
   ControlType,
   DriveHandedness,
   EditorTool,
@@ -54,7 +55,6 @@ import {
   InspectorTab,
   IntersectionNode,
   IslandType,
-  LaneMarkingStyle,
   LaneConfig,
   LaneConfigKind,
   LaneControlType,
@@ -69,7 +69,6 @@ import {
   RoadSegment,
   RoadStandard,
   RoadStructureType,
-  RoadsideFacilityPosition,
   RoadSurfaceTexture,
   SelectionTarget,
   SideOption,
@@ -89,7 +88,7 @@ import {
 import { SignalGantt } from './SignalGantt';
 import { WorldPanel } from './WorldPanel';
 import { DemandPanel } from './DemandPanel';
-import { SIDRAReportsPanel } from './SIDRAReportsPanel';
+import { CapacityReportsPanel } from './CapacityReportsPanel';
 
 interface InspectorPanelProps {
   tab: InspectorTab;
@@ -140,6 +139,9 @@ interface InspectorPanelProps {
   onOpenGlobePicker?: () => void;
   onAddSlipLane?: (roadId: string) => void;
   onOpenCrossSection?: (roadId: string) => void;
+  onUpdateConnector?: (override: ConnectorOverride) => void;
+  onResetConnector?: (connectorId: string) => void;
+  onRestoreNodeConnectors?: (nodeId: string) => void;
 }
 
 const MEDIAN_OPTIONS: { value: MedianType; label: string }[] = [
@@ -209,25 +211,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onOpenGlobePicker,
   onAddSlipLane,
   onOpenCrossSection,
+  onUpdateConnector,
+  onResetConnector,
+  onRestoreNodeConnectors,
 }) => {
   const isMedianSelected = selection?.kind === 'median';
   const selectedRoad =
     selection?.kind === 'road' || selection?.kind === 'median'
       ? network.roads.find((r) => r.id === selection.id)
       : null;
-  const selectedRoadGeometry = useMemo(
-    () => selectedRoad ? buildRoadGeometryMap(network).get(selectedRoad.id) ?? null : null,
-    [network, selectedRoad?.id],
-  );
-  const facilityLength = (facility: 'bike' | 'sidewalk') => {
-    if (!selectedRoadGeometry) return '';
-    const range = getRoadsideFacilityRange(selectedRoadGeometry, facility);
-    if (
-      range.startD === selectedRoadGeometry.trimFrom &&
-      range.endD === selectedRoadGeometry.length - selectedRoadGeometry.trimTo
-    ) return '';
-    return Math.max(0, range.endD - range.startD);
-  };
   const selectedNode = selection?.kind === 'node' ? network.nodes.find((n) => n.id === selection.id) : null;
   const selectedIsland = selection?.kind === 'island' ? network.islands.find((i) => i.id === selection.id) : null;
 
@@ -330,6 +322,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   ))}
                 </div>
               </div>
+
               <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-600">
                 Adjust Demand Multiplier, Peak Hour Factor, and 4-Step demand in the <strong>Demand</strong> tab.
               </div>
@@ -670,6 +663,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         const safeVal = val === 0 && selectedRoad.lanesBackward === 0 ? 1 : val;
                         onUpdateRoad(selectedRoad.id, {
                           lanesForward: safeVal,
+                          laneConfigsForward: selectedRoad.laneConfigsForward?.slice(0, safeVal),
+                          laneMovementsForward: selectedRoad.laneMovementsForward?.slice(0, safeVal),
                           oneWay:
                             safeVal === 0
                               ? 'backward'
@@ -693,6 +688,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         const safeVal = val === 0 && selectedRoad.lanesForward === 0 ? 1 : val;
                         onUpdateRoad(selectedRoad.id, {
                           lanesBackward: safeVal,
+                          laneConfigsBackward: selectedRoad.laneConfigsBackward?.slice(0, safeVal),
+                          laneMovementsBackward: selectedRoad.laneMovementsBackward?.slice(0, safeVal),
                           oneWay:
                             safeVal === 0
                               ? 'forward'
@@ -768,56 +765,57 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
                     />
                   </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500">Shoulder (m)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5}
+                      step={0.1}
+                      value={selectedRoad.shoulderWidth ?? 0.6}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          shoulderWidth: Math.max(0, Math.min(5, Number(e.target.value))),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  </label>
                 </div>
 
-                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="text-[11px] font-semibold text-slate-800">Road Markings</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-slate-500">Lane dividers</span>
-                      <select
-                        value={selectedRoad.laneDividerStyle ?? 'broken'}
-                        onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, {
-                            laneDividerStyle: e.target.value as LaneMarkingStyle,
-                          })
-                        }
-                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[10px]"
-                      >
-                        <option value="broken">Broken line</option>
-                        <option value="solid">Solid line</option>
-                        <option value="double_solid">Double solid</option>
-                        <option value="double_solid_broken">Double solid + broken</option>
-                      </select>
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-slate-500">Two-way centerline</span>
-                      <select
-                        value={selectedRoad.centerLineStyle ?? 'broken'}
-                        disabled={
-                          selectedRoad.lanesForward === 0 ||
-                          selectedRoad.lanesBackward === 0 ||
-                          selectedRoad.medianType !== 'none'
-                        }
-                        onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, {
-                            centerLineStyle: e.target.value as LaneMarkingStyle,
-                          })
-                        }
-                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[10px] disabled:bg-slate-100 disabled:text-slate-400"
-                      >
-                        <option value="broken">Broken line</option>
-                        <option value="solid">Solid line</option>
-                        <option value="double_solid">Double solid</option>
-                        <option value="double_solid_broken">Double solid + broken</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div className="text-[9px] text-slate-500">
-                    {network.standard === 'SADC'
-                      ? 'Lane markings are white; road-edge lines are yellow.'
-                      : 'Lane and road-edge markings follow MUTCD.'}
-                  </div>
+                {/* Shoulder Edges & Median/Inner Shoulder */}
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Shoulder Side</span>
+                    <select
+                      value={selectedRoad.shoulderSide ?? 'both'}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, { shoulderSide: e.target.value as SideOption })
+                      }
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                    >
+                      <option value="both">Both Outer Edges</option>
+                      <option value="left">Left Outer Only</option>
+                      <option value="right">Right Outer Only</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-500">Median Shoulder (m)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4}
+                      step={0.1}
+                      value={selectedRoad.medianShoulderWidth ?? 0}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          medianShoulderWidth: Math.max(0, Math.min(4, Number(e.target.value))),
+                        })
+                      }
+                      className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px]"
+                    />
+                  </label>
                 </div>
 
                 {/* Curb & Median Placement */}
@@ -880,6 +878,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </button>
                     ))}
                   </div>
+                  <label className="flex items-center justify-between text-[10px] text-slate-600">
+                    <span>Lane Divider Style</span>
+                    <select
+                      value={selectedRoad.laneDividerStyle ?? 'broken'}
+                      onChange={(e) =>
+                        onUpdateRoad(selectedRoad.id, {
+                          laneDividerStyle: e.target.value as RoadSegment['laneDividerStyle'],
+                        })
+                      }
+                      className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                    >
+                      <option value="broken">Broken Line</option>
+                      <option value="solid">Single Solid</option>
+                      <option value="double_solid">Double Solid</option>
+                      <option value="double_mixed_left">Solid L / Broken R</option>
+                      <option value="double_mixed_right">Broken L / Solid R</option>
+                    </select>
+                  </label>
                   <div className="grid grid-cols-2 gap-2 pt-0.5">
                     <label className="space-y-0.5">
                       <div className="flex justify-between text-[10px]">
@@ -987,6 +1003,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           }
                           className="w-full"
                         />
+                        {selectedRoad.medianProfile && selectedRoad.medianProfile.length > 0 && (
+                          <div className="flex items-center justify-between pt-0.5 text-[10px]">
+                            <span className="text-slate-500">
+                              Custom taper ({selectedRoad.medianProfile.length} pts)
+                            </span>
+                            <button
+                              onClick={() =>
+                                onUpdateRoad(selectedRoad.id, {
+                                  medianProfile: undefined,
+                                  medianHandleTs: undefined,
+                                })
+                              }
+                              className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800 hover:bg-amber-100"
+                            >
+                              Reset Taper
+                            </button>
+                          </div>
+                        )}
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <div className="space-y-1">
@@ -1678,13 +1712,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           max={500}
                           step={5}
                           placeholder="Full"
-                          value={facilityLength('sidewalk')}
+                          value={selectedRoad.sidewalkLengthM ?? ''}
                           onChange={(e) =>
                             onUpdateRoad(selectedRoad.id, {
                               sidewalkLengthM: e.target.value === '' ? undefined : Math.max(5, Number(e.target.value)),
-                              sidewalkStartOffsetM: undefined,
-                              sidewalkEndOffsetM: undefined,
                             })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Start (m)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={2}
+                          value={selectedRoad.sidewalkStartM ?? 0}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, { sidewalkStartM: Math.max(0, Number(e.target.value)) })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Offset (m)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          step={0.2}
+                          value={selectedRoad.sidewalkOffsetM ?? 0}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, { sidewalkOffsetM: Math.max(0, Number(e.target.value)) })
                           }
                           className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
                         />
@@ -1752,13 +1812,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           max={500}
                           step={5}
                           placeholder="Full"
-                          value={facilityLength('bike')}
+                          value={selectedRoad.bikeLaneLengthM ?? ''}
                           onChange={(e) =>
                             onUpdateRoad(selectedRoad.id, {
                               bikeLaneLengthM: e.target.value === '' ? undefined : Math.max(5, Number(e.target.value)),
-                              bikeLaneStartOffsetM: undefined,
-                              bikeLaneEndOffsetM: undefined,
                             })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Start (m)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={500}
+                          step={2}
+                          value={selectedRoad.bikeLaneStartM ?? 0}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, { bikeLaneStartM: Math.max(0, Number(e.target.value)) })
+                          }
+                          className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>Offset (m)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          step={0.2}
+                          value={selectedRoad.bikeLaneOffsetM ?? 0}
+                          onChange={(e) =>
+                            onUpdateRoad(selectedRoad.id, { bikeLaneOffsetM: Math.max(0, Number(e.target.value)) })
                           }
                           className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
                         />
@@ -1767,111 +1853,37 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                   <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-2">
                     <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-500">Band order (inside to outside)</span>
+                      <span className="text-[10px] text-slate-500">Edge Order</span>
                       <select
-                        value={selectedRoad.roadsideFacilityOrder ?? 'bike_sidewalk'}
+                        value={selectedRoad.edgeFacilityOrder ?? 'cycle_first'}
                         onChange={(e) =>
                           onUpdateRoad(selectedRoad.id, {
-                            roadsideFacilityOrder: e.target.value as 'bike_sidewalk' | 'sidewalk_bike',
+                            edgeFacilityOrder: e.target.value as 'cycle_first' | 'sidewalk_first',
                           })
                         }
                         className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
                       >
-                        <option value="bike_sidewalk">Cycle lane, then sidewalk</option>
-                        <option value="sidewalk_bike">Sidewalk, then cycle lane</option>
+                        <option value="cycle_first">Cycle First</option>
+                        <option value="sidewalk_first">Sidewalk First</option>
                       </select>
                     </label>
                     <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-500">Shoulder position</span>
+                      <span className="text-[10px] text-slate-500">Placement</span>
                       <select
-                        value={selectedRoad.shoulderPosition ?? 'outside'}
+                        value={selectedRoad.facilityPlacement ?? 'outer'}
                         onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, { shoulderPosition: e.target.value as RoadsideFacilityPosition })
+                          onUpdateRoad(selectedRoad.id, {
+                            facilityPlacement: e.target.value as 'outer' | 'median' | 'both',
+                          })
                         }
                         className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
                       >
-                        <option value="outside">Road edge</option>
-                        <option value="median" disabled={selectedRoad.medianType === 'none' || selectedRoad.lanesForward === 0 || selectedRoad.lanesBackward === 0}>
-                          Median side
-                        </option>
+                        <option value="outer">Outer Edges</option>
+                        <option value="median">Median Edges</option>
+                        <option value="both">All Edges (Outer + Median)</option>
                       </select>
-                    </label>
-                    <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-500">Cycle lane position</span>
-                      <select
-                        value={selectedRoad.bikeLanePosition ?? 'outside'}
-                        onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, { bikeLanePosition: e.target.value as RoadsideFacilityPosition })
-                        }
-                        className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
-                      >
-                        <option value="outside">Road edge</option>
-                        <option value="median" disabled={selectedRoad.medianType === 'none' || selectedRoad.lanesForward === 0 || selectedRoad.lanesBackward === 0}>
-                          Median side
-                        </option>
-                      </select>
-                    </label>
-                    <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-500">Sidewalk position</span>
-                      <select
-                        value={selectedRoad.sidewalkPosition ?? 'outside'}
-                        onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, { sidewalkPosition: e.target.value as RoadsideFacilityPosition })
-                        }
-                        className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
-                      >
-                        <option value="outside">Road edge</option>
-                        <option value="median" disabled={selectedRoad.medianType === 'none' || selectedRoad.lanesForward === 0 || selectedRoad.lanesBackward === 0}>
-                          Median side
-                        </option>
-                      </select>
-                    </label>
-                    <label className="flex items-center justify-between text-[10px] text-slate-500">
-                      <span>Shoulder width (m)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={8}
-                        step={0.2}
-                        value={selectedRoad.shoulderWidth ?? 0}
-                        onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, { shoulderWidth: Math.max(0, Math.min(8, Number(e.target.value))) })
-                        }
-                        className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between text-[10px] text-slate-500">
-                      <span>Cycle offset (m)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={10}
-                        step={0.2}
-                        value={selectedRoad.bikeLaneOffsetM ?? 0}
-                        onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, { bikeLaneOffsetM: Math.max(0, Math.min(10, Number(e.target.value))) })
-                        }
-                        className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between text-[10px] text-slate-500">
-                      <span>Sidewalk offset (m)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={10}
-                        step={0.2}
-                        value={selectedRoad.sidewalkOffsetM ?? 0}
-                        onChange={(e) =>
-                          onUpdateRoad(selectedRoad.id, { sidewalkOffsetM: Math.max(0, Math.min(10, Number(e.target.value))) })
-                        }
-                        className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px]"
-                      />
                     </label>
                   </div>
-                  <p className="text-[9px] text-slate-400">
-                    Select the road and drag the colored cycle/sidewalk end handles to resize each end independently. Median-side bands shift the lanes outward to make room.
-                  </p>
                 </div>
 
                 {/* Quick Geometry Toggles */}
@@ -1887,6 +1899,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     }`}
                   >
                     Crosswalk
+                  </button>
+                  <button
+                    onClick={() =>
+                      onUpdateRoad(selectedRoad.id, {
+                        pedestrianRamps: selectedRoad.pedestrianRamps === false,
+                      })
+                    }
+                    className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                      selectedRoad.pedestrianRamps !== false
+                        ? 'border-amber-600 bg-amber-500 text-white'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Crossing Ramps
                   </button>
                   <button
                     onClick={() =>
@@ -1932,6 +1958,33 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   )}
                 </div>
 
+                {/* Road Reserve / Right-of-Way definition for cross-section */}
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-amber-50/50 px-2 py-1.5">
+                  <div>
+                    <div className="text-[10px] font-semibold text-amber-950">Road Reserve / ROW (m)</div>
+                    <div className="text-[9px] text-amber-800/80">
+                      Leave blank to auto-fit to lights, sidewalks & cycle lanes
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={120}
+                    step={0.5}
+                    placeholder="Auto"
+                    value={selectedRoad.roadReserveWidth ?? ''}
+                    onChange={(e) =>
+                      onUpdateRoad(selectedRoad.id, {
+                        roadReserveWidth:
+                          e.target.value === ''
+                            ? undefined
+                            : Math.max(0, Math.min(120, Number(e.target.value))),
+                      })
+                    }
+                    className="font-mono-num w-16 rounded border border-amber-300 bg-white px-1.5 py-1 text-right text-[11px] text-slate-900"
+                  />
+                </div>
+
                 {selectedRoad.slipLaneSide && selectedRoad.slipLaneSide !== 'none' && (
                   <div className="grid grid-cols-2 gap-2 rounded-lg border border-sky-200 bg-sky-50/70 p-2">
                     <label className="space-y-0.5">
@@ -1967,9 +2020,38 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         className="font-mono-num w-full rounded border border-sky-200 bg-white px-1.5 py-0.5 text-[10px]"
                       />
                     </label>
-                    <p className="col-span-2 text-[9px] text-sky-700">
-                    Select the road and drag the blue slip-lane vertices to shape its taper and width. Changing length restores the default taper.
-                    </p>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-sky-800">Slip Width (m)</span>
+                      <input
+                        type="number"
+                        min={2.6}
+                        max={5.5}
+                        step={0.1}
+                        value={selectedRoad.slipLaneWidthM ?? 3.2}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, {
+                            slipLaneWidthM: Math.max(2.6, Math.min(5.5, Number(e.target.value))),
+                          })
+                        }
+                        className="font-mono-num w-full rounded border border-sky-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-sky-800">Flare Angle (°)</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={40}
+                        step={1}
+                        value={selectedRoad.slipLaneAngleDeg ?? 20}
+                        onChange={(e) =>
+                          onUpdateRoad(selectedRoad.id, {
+                            slipLaneAngleDeg: Math.max(10, Math.min(40, Number(e.target.value))),
+                          })
+                        }
+                        className="font-mono-num w-full rounded border border-sky-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      />
+                    </label>
                   </div>
                 )}
 
@@ -2712,6 +2794,31 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                 <div className="flex gap-2">
                   <button
+                    onClick={() =>
+                      onUpdateIsland(selectedIsland.id, {
+                        channelizedStyle: selectedIsland.channelizedStyle === false,
+                      })
+                    }
+                    className={`flex-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                      selectedIsland.channelizedStyle !== false
+                        ? 'border-emerald-700 bg-emerald-700 text-white'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Channelized Green
+                  </button>
+                  {selectedIsland.points && selectedIsland.points.length >= 3 && (
+                    <button
+                      onClick={() => onUpdateIsland(selectedIsland.id, { points: undefined })}
+                      className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                    >
+                      Reset Shape
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex gap-2">
+                  <button
                     onClick={() => onUpdateIsland(selectedIsland.id, { hasTrees: !selectedIsland.hasTrees })}
                     className={`flex-1 rounded border px-2 py-1 text-[11px] font-medium ${
                       selectedIsland.hasTrees ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 text-slate-600'
@@ -2728,16 +2835,180 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     Bollards
                   </button>
                 </div>
-                <p className="text-[9px] text-slate-400">
-                  Drag the blue perimeter handles in the plan to reshape the island vertex by vertex.
-                </p>
               </section>
             )}
 
+            {/* Selected Connector Inspector */}
+            {selection?.kind === 'connector' && (() => {
+              const geoms = buildRoadGeometryMap(network);
+              let conn: ReturnType<typeof computeNodeConnectors>[number] | null = null;
+              for (const nd of network.nodes) {
+                const hit = computeNodeConnectors(nd, geoms, network.handedness, network.connectorOverrides).find(
+                  (x) => x.id === selection.id,
+                );
+                if (hit) { conn = hit; break; }
+              }
+              if (!conn) return null;
+              const fromRoad = network.roads.find((r) => r.id === conn!.fromRoadId);
+              const toRoad = network.roads.find((r) => r.id === conn!.toRoadId);
+              const node = network.nodes.find((n) => n.id === conn!.nodeId);
+              const inLanes = fromRoad
+                ? (conn.fromDir === 'forward' ? fromRoad.lanesForward : fromRoad.lanesBackward)
+                : 1;
+              const outLanes = toRoad
+                ? (conn.toDir === 'forward' ? toRoad.lanesForward : toRoad.lanesBackward)
+                : 1;
+              const makeOv = (patch: Partial<ConnectorOverride>): ConnectorOverride => ({
+                id: conn!.id,
+                nodeId: conn!.nodeId,
+                fromRoadId: conn!.fromRoadId,
+                fromDir: conn!.fromDir,
+                fromLane: conn!.fromLane,
+                toRoadId: conn!.toRoadId,
+                toDir: conn!.toDir,
+                toLane: conn!.toLane,
+                extendFromM: conn!.extendFromM,
+                extendToM: conn!.extendToM,
+                splicePoints: conn!.splicePoints.map((pt) => ({ ...pt })),
+                disabled: conn!.disabled,
+                deleted: conn!.deleted,
+                ...patch,
+              });
+              return (
+                <section className="space-y-3 border-t border-slate-200 pt-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-semibold text-slate-900">Connector ({conn.turn})</h3>
+                      <p className="text-[10px] text-slate-500">
+                        {fromRoad?.name ?? conn.fromRoadId} → {toRoad?.name ?? conn.toRoadId} at {node?.name ?? conn.nodeId}
+                      </p>
+                    </div>
+                    <button
+                      onClick={onDeleteSelected}
+                      className="rounded border border-rose-200 p-1 text-rose-600 hover:bg-rose-50"
+                      title="Delete connector"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5 text-[11px] text-slate-600">
+                      <span>From Lane</span>
+                      <select
+                        value={conn.fromLane}
+                        onChange={(e) => onUpdateConnector?.(makeOv({ fromLane: Number(e.target.value) }))}
+                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                      >
+                        {Array.from({ length: Math.max(1, inLanes) }, (_, l) => (
+                          <option key={l} value={l}>Lane {l + 1}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-0.5 text-[11px] text-slate-600">
+                      <span>To Lane</span>
+                      <select
+                        value={conn.toLane}
+                        onChange={(e) => onUpdateConnector?.(makeOv({ toLane: Number(e.target.value) }))}
+                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                      >
+                        {Array.from({ length: Math.max(1, outLanes) }, (_, l) => (
+                          <option key={l} value={l}>Lane {l + 1}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5 text-[11px] text-slate-600">
+                      <span>Extend From (m)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={-6}
+                        max={80}
+                        value={conn.extendFromM}
+                        onChange={(e) => onUpdateConnector?.(makeOv({ extendFromM: Number(e.target.value) }))}
+                        className="font-mono-num w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                      />
+                    </label>
+                    <label className="space-y-0.5 text-[11px] text-slate-600">
+                      <span>Extend To (m)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0}
+                        max={80}
+                        value={conn.extendToM}
+                        onChange={(e) => onUpdateConnector?.(makeOv({ extendToM: Number(e.target.value) }))}
+                        className="font-mono-num w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span>Splice Points: <strong>{conn.splicePoints.length}</strong></span>
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={() => {
+                          const mx = Math.round(((conn!.p0.x + conn!.p3.x) * 0.5) * 10) / 10;
+                          const mz = Math.round(((conn!.p0.z + conn!.p3.z) * 0.5) * 10) / 10;
+                          onUpdateConnector?.(makeOv({ splicePoints: [...conn!.splicePoints, { x: mx, z: mz }] }));
+                        }}
+                        className="rounded border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-sky-100"
+                      >
+                        + Splice
+                      </button>
+                      {conn.splicePoints.length > 0 && (
+                        <button
+                          onClick={() => onUpdateConnector?.(makeOv({ splicePoints: [] }))}
+                          className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => onUpdateConnector?.(makeOv({ disabled: !conn!.disabled }))}
+                      className={`flex-1 rounded border px-2 py-1.5 text-[11px] font-medium ${
+                        conn.disabled
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {conn.disabled ? 'Enable Connector' : 'Disable Connector'}
+                    </button>
+                    {onResetConnector && (
+                      <button
+                        onClick={() => onResetConnector(conn!.id)}
+                        className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  {onRestoreNodeConnectors && (network.connectorOverrides || []).some((o) => o.nodeId === conn!.nodeId) && (
+                    <button
+                      onClick={() => onRestoreNodeConnectors(conn!.nodeId)}
+                      className="w-full rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-medium text-sky-700 hover:bg-sky-100"
+                    >
+                      Restore All Connectors at {node?.name ?? 'Node'}
+                    </button>
+                  )}
+                  <p className="text-[10px] text-slate-400">
+                    Drag the blue start or white end handle in 2D to move lanes or extend along the road. Click any amber + handle to splice.
+                  </p>
+                </section>
+              );
+            })()}
+
             {/* Empty hint when nothing selected */}
-            {!selectedRoad && !selectedNode && !selectedIsland && (
+            {!selectedRoad && !selectedNode && !selectedIsland && selection?.kind !== 'connector' && (
               <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/60 p-3 text-[11px] leading-relaxed text-slate-500">
-                Click any road, intersection, median, island, or vehicle in the 2D plan to inspect and modify its geometry, demand, or control settings.
+                Click any road, intersection, connector, median, island, or vehicle in the 2D plan to inspect and modify its geometry, demand, or control settings.
               </div>
             )}
 
@@ -3253,10 +3524,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </>
         )}
 
-        {/* ==================== SIDRA REPORTS & DISPLAYS TAB ==================== */}
+        {/* ==================== CAPACITY REPORTS & DISPLAYS TAB ==================== */}
         {tab === 'analysis' && (
           <div className="space-y-2 pb-4">
-            <SIDRAReportsPanel
+            <CapacityReportsPanel
               network={network}
               snapshot={snapshot}
               siteDisplayMode={siteDisplayMode}

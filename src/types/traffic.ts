@@ -122,10 +122,6 @@ export type RoadSurfaceTexture = 'tarmac' | 'concrete' | 'brick' | 'gravel';
 
 export type RoadStandard = 'SADC' | 'MUTCD';
 
-export type LaneMarkingStyle = 'broken' | 'solid' | 'double_solid' | 'double_solid_broken';
-export type RoadsideFacilityPosition = 'outside' | 'median';
-export type RoadsideFacilityOrder = 'bike_sidewalk' | 'sidewalk_bike';
-
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 
 export type MapLayerType =
@@ -191,7 +187,6 @@ export interface LaneConfig {
   width?: number; // individual lane width (m), falls back to road.laneWidth
   storageLength?: number; // dedicated turn-bay pocket storage length (m)
   laneLengthM?: number; // explicit lane length (m)
-  shortLaneLengthM?: number; // tapered short-lane bay length displayed on schematic plan (e.g. 60, 70, 80)
   laneKind?: LaneConfigKind; // full length, short, short with parking
   laneType?: LaneTypeKind; // normal, slip/bypass low angle, slip/bypass high angle
   baseSatFlow?: number; // basic lane saturation flow (pcu/h), default 1900
@@ -261,6 +256,11 @@ export interface StreetAsset {
   roadId?: string; // optional linked road for signal phase sync
   waitingCount?: number; // people waiting at bus stop
   mergedWithRoad?: boolean; // bus stop bay merged smoothly into curb
+  taperInM?: number; // entry taper length from road edge into bus stop bay (m)
+  taperOutM?: number; // exit taper length from bus stop bay back to road edge (m)
+  busStopActive?: boolean; // whether matching agents pull into this bay (default true)
+  busStopDwellSec?: number; // dwell time inside bay in seconds (default 6)
+  servedClasses?: VehicleClassId[]; // agent classes directed to stop here (default ['bus'])
   label?: string;
   fenceStyle?: FenceStyle; // for standalone fence asset
   points?: { x: number; z: number }[]; // optional custom polyline for fence
@@ -478,7 +478,6 @@ export interface IntersectionNode {
   hasChannelIslands?: boolean;
   hasRefugeIslands?: boolean;
   showConnectors?: boolean; // toggle visibility of intersection connectors
-  connectorOverrides?: Record<string, { p0?: { x: number; z: number }; p3?: { x: number; z: number }; mid?: { x: number; z: number } }>;
 }
 
 export interface RoadSegment {
@@ -489,10 +488,10 @@ export interface RoadSegment {
   lanesForward: number; // from -> to
   lanesBackward: number; // to -> from
   laneWidth: number; // meters
-  laneDividerStyle?: LaneMarkingStyle;
-  centerLineStyle?: LaneMarkingStyle;
   speedLimitKmh: number;
   shoulderWidth: number; // meters
+  shoulderSide?: SideOption; // none | left | right | both (default 'both')
+  medianShoulderWidth?: number; // inner/median-edge shoulder width (m)
   medianType: MedianType;
   medianWidth: number; // meters
   // Demand when entering from external end
@@ -528,22 +527,23 @@ export interface RoadSegment {
   sidewalksEnabled?: boolean; // concrete sidewalks outside kerb/bike lane
   sidewalkSide?: SideOption; // none | left | right | both
   sidewalkWidth?: number; // meters per side (default 1.8)
+  sidewalkStartM?: number; // distance from trimFrom where sidewalk starts (default 0)
   sidewalkLengthM?: number; // editable length in meters (undefined = full road)
-  sidewalkStartOffsetM?: number; // setback from the from-node trim
-  sidewalkEndOffsetM?: number; // setback from the to-node trim
-  sidewalkOffsetM?: number; // gap from adjacent cross-section band (m)
-  sidewalkPosition?: RoadsideFacilityPosition;
+  sidewalkOffsetM?: number; // gap/verge offset from road edge (m)
   bikeLaneEnabled?: boolean; // dedicated painted green bicycle lanes
   bikeLaneSide?: SideOption; // none | left | right | both
   bikeLaneWidth?: number; // meters per side (default 1.5)
+  bikeLaneStartM?: number; // distance from trimFrom where bike lane starts (default 0)
   bikeLaneLengthM?: number; // editable length in meters (undefined = full road)
-  bikeLaneStartOffsetM?: number; // setback from the from-node trim
-  bikeLaneEndOffsetM?: number; // setback from the to-node trim
-  bikeLaneOffsetM?: number; // gap from adjacent cross-section band (m)
-  bikeLanePosition?: RoadsideFacilityPosition;
-  roadsideFacilityOrder?: RoadsideFacilityOrder;
+  bikeLaneOffsetM?: number; // buffer/offset from road edge (m)
   bikeLaneBothSides?: boolean; // legacy alias
-  shoulderPosition?: RoadsideFacilityPosition;
+  edgeFacilityOrder?: 'cycle_first' | 'sidewalk_first'; // order from road edge outward
+  facilityPlacement?: 'outer' | 'median' | 'both'; // outer edges, median edges, or all edges
+  roadReserveWidth?: number; // optional total road reserve / right-of-way width (m)
+  laneDividerStyle?: 'broken' | 'solid' | 'double_solid' | 'double_mixed_left' | 'double_mixed_right';
+  pedestrianRamps?: boolean; // tactile curb ramps at both ends of crosswalks
+  medianHandleTs?: number[]; // normalized 0..1 positions of custom resize handles along median
+  medianProfile?: { t: number; leftHalf: number; rightHalf: number }[]; // independent per-side median taper handles along 0..1
   curbSide?: SideOption; // kerb along left, right, both, or none
   medianSide?: 'center' | 'left' | 'right';
   oneWay?: 'none' | 'forward' | 'backward'; // one-way road option
@@ -556,8 +556,8 @@ export interface RoadSegment {
   nameOffsetZ?: number; // draggable street name label world offset Z (m)
   slipLaneSide?: SideOption; // snapped outer-edge slip/bypass lane
   slipLaneLengthM?: number; // length of slip lane near intersection
-  slipLanePoints?: { x: number; z: number }[]; // editable local road coordinates: chainage and offset beyond the carriageway edge
-  medianPoints?: { x: number; z: number }[]; // custom polygon/width handles along median
+  slipLaneWidthM?: number; // adjustable slip lane width (m, default 3.2)
+  slipLaneAngleDeg?: number; // flare/deflection angle hint (deg)
 }
 
 export interface TrafficIsland {
@@ -575,7 +575,9 @@ export interface TrafficIsland {
   cornerRadius?: number; // turning / fillet radius (m)
   landscaping?: LandscapingStyle;
   shape?: 'pill' | 'teardrop' | 'triangle' | 'rect';
-  points?: { x: number; z: number }[]; // custom local-space polygon handles
+  customHandles?: { nx: number; nz: number }[]; // normalized -1..1 edge handle positions added by user
+  points?: { x: number; z: number }[]; // custom local-space polygon vertices for independent edge shaping
+  channelizedStyle?: boolean; // render with sage-green channelized fill and crisp dark curb outline
 }
 
 export interface DriverModelParams {
@@ -619,9 +621,25 @@ export interface TrafficNetwork {
   vehicleLengthVariance?: number; // 0..0.3 random per-vehicle length variance
   showStreetNames?: boolean; // toggle street name labels in 2D and 3D views
   showConnectors?: boolean; // show intersection/road-join connectors (hide when running)
-  schematicLayout?: boolean; // clean white CAD schematic intersection rendering
   simPhases?: SimulationPhaseConfig; // Warm-up, Analysis (4x15m), Cool-down
   fourStep?: FourStepConfig;
+  connectorOverrides?: ConnectorOverride[];
+}
+
+export interface ConnectorOverride {
+  id: string; // matches base connector id `${nodeId}:${fromRoadId}:${fromDir}:${origFromLane}->${toRoadId}:${toDir}:${origToLane}`
+  nodeId: string;
+  fromRoadId: string;
+  fromDir: 'forward' | 'backward';
+  fromLane: number;
+  toRoadId: string;
+  toDir: 'forward' | 'backward';
+  toLane: number;
+  extendFromM?: number; // positive extends start back into inbound road, negative trims toward node
+  extendToM?: number; // positive extends end further into outbound road, negative trims toward node
+  splicePoints?: { x: number; z: number }[];
+  disabled?: boolean;
+  deleted?: boolean;
 }
 
 export interface VehicleState {
@@ -650,9 +668,20 @@ export interface VehicleState {
   laneChangeActive?: boolean;
   laneChangeFromLane?: number;
   laneChangeToLane?: number;
-  laneChangeProgress?: number; // 0..1 quintic S-curve progress
-  laneChangeDuration?: number; // seconds for complete gradual lane change
+  laneChangeProgress?: number; // 0..1 quintic S-curve progress (arc-length driven)
+  laneChangeDuration?: number; // reference duration (seconds)
+  laneChangeStartS?: number; // longitudinal s where lane change started (m)
+  laneChangeLengthM?: number; // longitudinal distance spanning the full S-curve (m)
+  laneChangeFromLat?: number; // starting lateral offset from road centerline (m)
+  laneChangeToLat?: number; // target lane center lateral offset from centerline (m)
+  laneChangeIntentTimer?: number; // pre-change anticipation blinker timer (s)
+  laneChangeTargetLane?: number; // planned target lane while signaling before moving
   laneChangeCooldown?: number; // seconds before next lane change
+  // Bus bay pull-in / dwell / merge-out state
+  busStopAssetId?: string;
+  busStopPhase?: 'approaching' | 'dwelling' | 'exiting';
+  busStopDwellTimer?: number;
+  visitedBusStopIds?: string[];
   // Intersection state
   inIntersectionId: string | null;
   intersectionProgress: number; // 0..1 along Bezier curve
@@ -769,7 +798,7 @@ export interface SimulationSnapshot {
 }
 
 export interface SelectionTarget {
-  kind: 'node' | 'road' | 'median' | 'island' | 'vehicle' | 'asset' | 'prop' | 'river';
+  kind: 'node' | 'road' | 'median' | 'island' | 'vehicle' | 'asset' | 'prop' | 'river' | 'connector';
   id: string;
 }
 

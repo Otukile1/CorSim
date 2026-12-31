@@ -47,16 +47,21 @@ export function getTileUrl(
   }
 }
 
+function latToMercatorY(latDeg: number): number {
+  const clamped = Math.max(-85.05112878, Math.min(85.05112878, latDeg));
+  return Math.log(Math.tan(Math.PI / 4 + (clamped * Math.PI) / 360)) * EARTH_RADIUS;
+}
+
 export function latLngToMeters(
   lat: number,
   lng: number,
   originLat: number,
   originLng: number,
 ): { x: number; z: number } {
-  const cosLat = Math.cos((originLat * Math.PI) / 180);
+  const cosLat = Math.cos((originLat * Math.PI) / 180) || 1;
   const x = ((lng - originLng) * Math.PI * EARTH_RADIUS * cosLat) / 180;
-  // +Z in simulation is south, while +lat is north
-  const z = -((lat - originLat) * Math.PI * EARTH_RADIUS) / 180;
+  // +Z in simulation is south, while Web Mercator +Y is north; multiply by cosLat to match local ground meters
+  const z = -(latToMercatorY(lat) - latToMercatorY(originLat)) * cosLat;
   return { x, z };
 }
 
@@ -68,7 +73,8 @@ export function metersToLatLng(
 ): { lat: number; lng: number } {
   const cosLat = Math.cos((originLat * Math.PI) / 180) || 1;
   const lng = originLng + (x * 180) / (Math.PI * EARTH_RADIUS * cosLat);
-  const lat = originLat - (z * 180) / (Math.PI * EARTH_RADIUS);
+  const my = latToMercatorY(originLat) - z / cosLat;
+  const lat = ((2 * Math.atan(Math.exp(my / EARTH_RADIUS)) - Math.PI / 2) * 180) / Math.PI;
   return { lat, lng };
 }
 
@@ -221,6 +227,8 @@ export function drawMapBackground2D(
 export async function buildMapGroundCanvas3D(
   cfg: MapBackgroundConfig,
   spanMeters = 320,
+  centerX = 0,
+  centerZ = 0,
 ): Promise<HTMLCanvasElement | null> {
   if (cfg.provider === 'none') return null;
 
@@ -240,10 +248,15 @@ export async function buildMapGroundCanvas3D(
     });
   }
 
-  const z = 17;
+  const cosLat = Math.cos((cfg.originLat * Math.PI) / 180) || 1;
+  const targetMpp = spanMeters / 1024;
+  const rawZoom = Math.log2((156543.03392 * cosLat) / Math.max(0.15, targetMpp));
+  const z = Math.max(13, Math.min(19, Math.round(rawZoom)));
   const maxTile = Math.pow(2, z) - 1;
-  const tl = metersToLatLng(-spanMeters / 2, -spanMeters / 2, cfg.originLat, cfg.originLng);
-  const br = metersToLatLng(spanMeters / 2, spanMeters / 2, cfg.originLat, cfg.originLng);
+  const minX = centerX - spanMeters / 2;
+  const minZ = centerZ - spanMeters / 2;
+  const tl = metersToLatLng(minX, minZ, cfg.originLat, cfg.originLng);
+  const br = metersToLatLng(centerX + spanMeters / 2, centerZ + spanMeters / 2, cfg.originLat, cfg.originLng);
   const t0 = latLngToTileFloat(tl.lat, tl.lng, z);
   const t1 = latLngToTileFloat(br.lat, br.lng, z);
   const minTX = Math.max(0, Math.floor(Math.min(t0.tx, t1.tx)));
@@ -261,8 +274,8 @@ export async function buildMapGroundCanvas3D(
 
   const jobs: Promise<void>[] = [];
   let count = 0;
-  for (let tx = minTX; tx <= maxTX && count < 25; tx++) {
-    for (let ty = minTY; ty <= maxTY && count < 25; ty++) {
+  for (let tx = minTX; tx <= maxTX && count < 49; tx++) {
+    for (let ty = minTY; ty <= maxTY && count < 49; ty++) {
       count++;
       const url = getTileUrl(cfg.provider, z, tx, ty, cfg.customUrl);
       if (!url) continue;
@@ -275,8 +288,8 @@ export async function buildMapGroundCanvas3D(
             const cSE = tileToLatLng(tx + 1, ty + 1, z);
             const mNW = latLngToMeters(cNW.lat, cNW.lng, cfg.originLat, cfg.originLng);
             const mSE = latLngToMeters(cSE.lat, cSE.lng, cfg.originLat, cfg.originLng);
-            const px = ((mNW.x + spanMeters / 2) / spanMeters) * outSize;
-            const py = ((mNW.z + spanMeters / 2) / spanMeters) * outSize;
+            const px = ((mNW.x - minX) / spanMeters) * outSize;
+            const py = ((mNW.z - minZ) / spanMeters) * outSize;
             const pw = ((mSE.x - mNW.x) / spanMeters) * outSize + 1;
             const ph = ((mSE.z - mNW.z) / spanMeters) * outSize + 1;
             ctx.drawImage(img, px, py, pw, ph);

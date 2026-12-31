@@ -22,6 +22,7 @@ import {
   SimulationSnapshot,
   StreetAsset,
   TrafficNetwork,
+  VehicleClassId,
 } from '../types/traffic';
 import {
   BUILDING_META,
@@ -398,7 +399,14 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
                   max={42}
                   step={1}
                   value={selectedAsset.length ?? 12}
-                  onChange={(e) => onUpdateAsset(selectedAsset.id, { length: Number(e.target.value) })}
+                  onChange={(e) =>
+                    onUpdateAsset(
+                      selectedAsset.id,
+                      selectedAsset.type === 'bus_stop'
+                        ? { length: Number(e.target.value), points: undefined }
+                        : { length: Number(e.target.value) },
+                    )
+                  }
                   className="w-full"
                 />
               </div>
@@ -413,7 +421,7 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
                         max={6}
                         step={0.2}
                         value={selectedAsset.width ?? 3.4}
-                        onChange={(e) => onUpdateAsset(selectedAsset.id, { width: Number(e.target.value) })}
+                        onChange={(e) => onUpdateAsset(selectedAsset.id, { width: Number(e.target.value), points: undefined })}
                         className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
                       />
                     </label>
@@ -429,15 +437,131 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
                         className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
                       />
                     </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-600">Taper In (m)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={12}
+                        step={0.5}
+                        value={selectedAsset.taperInM ?? 4.5}
+                        onChange={(e) => onUpdateAsset(selectedAsset.id, { taperInM: Math.max(0, Math.min(12, Number(e.target.value))), points: undefined })}
+                        className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-600">Taper Out (m)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={12}
+                        step={0.5}
+                        value={selectedAsset.taperOutM ?? 4.5}
+                        onChange={(e) => onUpdateAsset(selectedAsset.id, { taperOutM: Math.max(0, Math.min(12, Number(e.target.value))), points: undefined })}
+                        className="font-mono-num w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                      />
+                    </label>
                   </div>
+                  {selectedAsset.points && selectedAsset.points.length >= 3 && (
+                    <div className="flex items-center justify-between rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
+                      <span>Custom bay ({selectedAsset.points.length} vertices)</span>
+                      <button
+                        onClick={() => onUpdateAsset(selectedAsset.id, { points: undefined })}
+                        className="rounded border border-amber-300 bg-white px-1.5 py-0.5 font-medium text-amber-800 hover:bg-amber-100"
+                      >
+                        Reset Shape
+                      </button>
+                    </div>
+                  )}
+                  <p className="text-[9.5px] leading-snug text-slate-500">
+                    Drag corner handles to reshape independently. Drag edge dots or right-click to add vertices; right-click a vertex to remove.
+                  </p>
                   <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={selectedAsset.mergedWithRoad !== false}
                       onChange={(e) => onUpdateAsset(selectedAsset.id, { mergedWithRoad: e.target.checked })}
                     />
-                    Merged cleanly with road curb
+                    Part of road pavement (curbs &amp; lanes wrap)
                   </label>
+                  <div className="space-y-1.5 border-t border-slate-200 pt-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                        Direct Agents to Bay
+                      </span>
+                      <span className="text-[9.5px] text-slate-500">
+                        {selectedAsset.roadId
+                          ? `Road: ${network.roads.find((r) => r.id === selectedAsset.roadId)?.name ?? 'Linked'}`
+                          : 'Not snapped'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selectedAsset.busStopActive !== false}
+                          onChange={(e) => onUpdateAsset(selectedAsset.id, { busStopActive: e.target.checked })}
+                        />
+                        Active Stop
+                      </label>
+                      <label className="flex items-center justify-between gap-1 text-[10px] text-slate-600">
+                        <span>Dwell (s)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          step={1}
+                          value={selectedAsset.busStopDwellSec ?? 6}
+                          onChange={(e) =>
+                            onUpdateAsset(selectedAsset.id, {
+                              busStopDwellSec: Math.max(1, Math.min(30, Number(e.target.value))),
+                            })
+                          }
+                          className="font-mono-num w-12 rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px]"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { id: 'bus', label: 'Bus' },
+                          { id: 'taxi', label: 'Taxi' },
+                          { id: 'van', label: 'Van' },
+                          { id: 'car', label: 'Car' },
+                        ] as { id: VehicleClassId; label: string }[]
+                      ).map((cls) => {
+                        const current =
+                          selectedAsset.servedClasses && selectedAsset.servedClasses.length > 0
+                            ? selectedAsset.servedClasses
+                            : (['bus'] as VehicleClassId[]);
+                        const enabled = current.includes(cls.id);
+                        return (
+                          <button
+                            key={cls.id}
+                            type="button"
+                            onClick={() => {
+                              const next = enabled
+                                ? current.filter((c) => c !== cls.id)
+                                : [...current, cls.id];
+                              onUpdateAsset(selectedAsset.id, {
+                                servedClasses: next.length > 0 ? next : ['bus'],
+                              });
+                            }}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                              enabled
+                                ? 'border-amber-500 bg-amber-100 text-amber-900'
+                                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100'
+                            }`}
+                          >
+                            {cls.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[9.5px] leading-snug text-slate-500">
+                      Matching agents on the connected road pull into the bay, wait for the dwell timer, and merge back into traffic. Right-click a bay to snap or pause it.
+                    </p>
+                  </div>
                 </div>
               )}
             </>

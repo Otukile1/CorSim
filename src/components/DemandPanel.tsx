@@ -8,6 +8,7 @@ import {
   discoverRoutesForOD,
   ensureSyncedFourStep,
 } from '../engine/fourStep';
+import { buildRoadGeometryMap, classifyTurn } from '../engine/geometry';
 import { DEFAULT_SIM_PHASES, VEHICLE_CLASSES } from '../data/presets';
 import {
   FourStepConfig,
@@ -316,6 +317,122 @@ export const DemandPanel: React.FC<DemandPanelProps> = ({
               </div>
             )}
           </div>
+
+          {/* Connected Road-to-Road OD Flow Assignment */}
+          {network.roads.length >= 2 && (() => {
+            const geoms = buildRoadGeometryMap(network);
+            const activeNodes = network.nodes.filter((nd) => {
+              if (nd.controlType === 'external') return false;
+              let legCount = 0;
+              for (const g of geoms.values()) {
+                if (g.fromNode.id === nd.id || g.toNode.id === nd.id) legCount++;
+              }
+              return legCount >= 2;
+            });
+            if (activeNodes.length === 0) return null;
+            return (
+              <div className="space-y-2 border-t border-slate-200 pt-2.5">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                    Connected Road OD Assignment (veh/h)
+                  </div>
+                  <p className="text-[9.5px] text-slate-500">
+                    Assign direct flows from any inbound road to each connected outbound road.
+                  </p>
+                </div>
+                {activeNodes.map((nd) => {
+                  const legs = Array.from(geoms.values()).filter(
+                    (g) => g.fromNode.id === nd.id || g.toNode.id === nd.id,
+                  );
+                  return (
+                    <div key={nd.id} className="space-y-1.5 rounded-md border border-slate-200 bg-white p-2">
+                      <div className="text-[10.5px] font-semibold text-slate-800">{nd.name}</div>
+                      {legs.map((inG) => {
+                        const isTo = inG.toNode.id === nd.id;
+                        const inDir: 'forward' | 'backward' = isTo ? 'forward' : 'backward';
+                        const inLanes = inDir === 'forward' ? inG.road.lanesForward : inG.road.lanesBackward;
+                        if (inLanes <= 0) return null;
+                        const inHeading = inDir === 'forward'
+                          ? Math.atan2(-inG.endUz, -inG.endUx)
+                          : Math.atan2(-inG.startUz, -inG.startUx);
+                        const vol = inDir === 'forward' ? inG.road.volumeForward : inG.road.volumeBackward;
+                        const split = inDir === 'forward' ? inG.road.turnSplitForward : inG.road.turnSplitBackward;
+                        const stored = inDir === 'forward' ? inG.road.turnVolumesForward : inG.road.turnVolumesBackward;
+                        const tv = stored ?? {
+                          left: Math.round((vol * split.left) / 100),
+                          through: Math.round((vol * split.through) / 100),
+                          right: Math.round((vol * split.right) / 100),
+                        };
+                        const outLegs = legs.filter((outG) => {
+                          if (outG.road.id === inG.road.id) return false;
+                          const outDir: 'forward' | 'backward' = outG.fromNode.id === nd.id ? 'forward' : 'backward';
+                          return (outDir === 'forward' ? outG.road.lanesForward : outG.road.lanesBackward) > 0;
+                        });
+                        if (outLegs.length === 0) return null;
+                        return (
+                          <div key={`${nd.id}:${inG.road.id}:${inDir}`} className="rounded border border-slate-100 bg-slate-50/70 p-1.5">
+                            <div className="mb-1 text-[9.5px] font-semibold text-slate-700">
+                              From: {inG.road.name} ({inDir === 'forward' ? 'Fwd' : 'Bwd'})
+                            </div>
+                            <div className="space-y-1">
+                              {outLegs.map((outG) => {
+                                const outDir: 'forward' | 'backward' = outG.fromNode.id === nd.id ? 'forward' : 'backward';
+                                const outHeading = outDir === 'forward'
+                                  ? Math.atan2(outG.startUz, outG.startUx)
+                                  : Math.atan2(outG.endUz, outG.endUx);
+                                const turn = classifyTurn(inHeading, outHeading, network.handedness);
+                                const key = turn === 'L' ? 'left' : turn === 'R' ? 'right' : 'through';
+                                return (
+                                  <div key={`${outG.road.id}:${outDir}`} className="flex items-center justify-between gap-2 text-[9.5px]">
+                                    <span className="min-w-0 flex-1 truncate text-slate-600">
+                                      → {outG.road.name} <span className="font-semibold text-slate-400">({turn})</span>
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={3000}
+                                      step={10}
+                                      value={tv[key]}
+                                      onChange={(e) => {
+                                        const val = Math.max(0, Number(e.target.value));
+                                        const nextTv = { ...tv, [key]: val };
+                                        const total = nextTv.left + nextTv.through + nextTv.right;
+                                        const nextSplit = total > 0
+                                          ? {
+                                              left: Math.round((nextTv.left / total) * 100),
+                                              through: Math.round((nextTv.through / total) * 100),
+                                              right: Math.round((nextTv.right / total) * 100),
+                                            }
+                                          : split;
+                                        if (inDir === 'forward') {
+                                          onUpdateRoad(inG.road.id, {
+                                            turnVolumesForward: nextTv,
+                                            volumeForward: total,
+                                            turnSplitForward: nextSplit,
+                                          });
+                                        } else {
+                                          onUpdateRoad(inG.road.id, {
+                                            turnVolumesBackward: nextTv,
+                                            volumeBackward: total,
+                                            turnSplitBackward: nextSplit,
+                                          });
+                                        }
+                                      }}
+                                      className="font-mono-num w-14 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right text-[10px]"
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       )}
 

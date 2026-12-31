@@ -1,7 +1,8 @@
 import JSZip from 'jszip';
 import { TrafficNetwork, VehicleState } from '../types/traffic';
-import { buildRoadGeometryMap, sampleRoadAt } from './geometry';
+import { buildRoadGeometryMap, getIslandPolygonPoints, sampleRoadAt } from './geometry';
 import { metersToLatLng } from './mapTiles';
+import { getPropContourLocal, getPropDimensions, isBuildingType } from './propShapes';
 import { getRoadElevationAt } from './world';
 
 function escapeXml(str: string): string {
@@ -29,18 +30,41 @@ export function generateNetworkKML(
   mode: '2d' | '3d',
   vehicles: VehicleState[] = [],
 ): string {
-  const originLat = network.mapBackground?.originLat ?? -25.7479;
-  const originLng = network.mapBackground?.originLng ?? 28.2293;
+  const originLat = network.mapBackground?.originLat ?? -24.6541;
+  const originLng = network.mapBackground?.originLng ?? 25.9087;
+  const laneScale = network.mapBackground?.laneScaleFactor ?? 1;
   const is3D = mode === '3d';
   const altMode = is3D ? 'relativeToGround' : 'clampToGround';
   const geoms = buildRoadGeometryMap(network);
 
+  // Convert local simulation meters directly to WGS84 coordinates (aligned with Web Mercator map tiles)
   const toCoord = (x: number, z: number, elev = 0) => {
     const ll = metersToLatLng(x, z, originLat, originLng);
     return is3D
       ? `${ll.lng.toFixed(7)},${ll.lat.toFixed(7)},${elev.toFixed(2)}`
       : `${ll.lng.toFixed(7)},${ll.lat.toFixed(7)},0`;
   };
+
+  // Compute bounding box so Google Earth opens focused straight onto the site
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const expand = (x: number, z: number) => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  };
+  for (const n of network.nodes) expand(n.x, n.z);
+  for (const isl of network.islands) expand(isl.x, isl.z);
+  for (const p of network.envProps || []) expand(p.x, p.z);
+  for (const a of network.assets || []) expand(a.x, a.z);
+  for (const rv of network.rivers || []) {
+    for (const pt of rv.points) expand(pt.x, pt.z);
+  }
+  const hasBounds = Number.isFinite(minX);
+  const cx = hasBounds ? (minX + maxX) * 0.5 : 0;
+  const cz = hasBounds ? (minZ + maxZ) * 0.5 : 0;
+  const spanM = hasBounds ? Math.max(80, maxX - minX, maxZ - minZ) : 200;
+  const centerLL = metersToLatLng(cx, cz, originLat, originLng);
 
   const roadColorByTex = (tex?: string) => {
     if (tex === 'concrete') return '#9ca3af';
@@ -55,29 +79,46 @@ export function generateNetworkKML(
   parts.push(`<Document>`);
   parts.push(`  <name>${escapeXml(network.name)} (${mode.toUpperCase()})</name>`);
   parts.push(
-    `  <description>Exported from CorSim (${network.standard ?? 'SADC'} standard, ${network.handedness})</description>`,
+    `  <description>Exported from CorSim (${network.standard ?? 'SADC'} standard, ${network.handedness}) — Origin ${originLat.toFixed(6)}, ${originLng.toFixed(6)}</description>`,
   );
+  parts.push(`  <LookAt>`);
+  parts.push(`    <longitude>${centerLL.lng.toFixed(7)}</longitude>`);
+  parts.push(`    <latitude>${centerLL.lat.toFixed(7)}</latitude>`);
+  parts.push(`    <altitude>0</altitude>`);
+  parts.push(`    <heading>0</heading>`);
+  parts.push(`    <tilt>${is3D ? '52' : '0'}</tilt>`);
+  parts.push(`    <range>${Math.round(spanM * (is3D ? 1.65 : 1.9))}</range>`);
+  parts.push(`    <altitudeMode>relativeToGround</altitudeMode>`);
+  parts.push(`  </LookAt>`);
+  parts.push(`  <ExtendedData>`);
+  parts.push(`    <Data name="originLat"><value>${originLat.toFixed(7)}</value></Data>`);
+  parts.push(`    <Data name="originLng"><value>${originLng.toFixed(7)}</value></Data>`);
+  parts.push(`    <Data name="laneScaleFactor"><value>${laneScale}</value></Data>`);
+  parts.push(`    <Data name="standard"><value>${escapeXml(network.standard ?? 'SADC')}</value></Data>`);
+  parts.push(`    <Data name="handedness"><value>${escapeXml(network.handedness)}</value></Data>`);
+  parts.push(`  </ExtendedData>`);
 
   // Roads folder
   parts.push(`  <Folder><name>Roads</name>`);
   for (const g of geoms.values()) {
     const r = g.road;
-    const hw = g.halfWidthTotal;
+    const hwRight = g.rightHalfWidth;
+    const hwLeft = g.leftHalfWidth;
     const steps = Math.max(8, Math.ceil(g.length / 6));
-    const leftPts: string[] = [];
     const rightPts: string[] = [];
+    const leftPts: string[] = [];
     const centerPts: string[] = [];
     for (let i = 0; i <= steps; i++) {
       const d = (g.length * i) / steps;
       const p = sampleRoadAt(g, d);
-      const nx = -Math.sin(p.heading);
-      const nz = Math.cos(p.heading);
+      const rx = -Math.sin(p.heading);
+      const rz = Math.cos(p.heading);
       const elev = is3D ? getRoadElevationAt(r, d, g.length) + 0.15 : 0;
-      leftPts.push(toCoord(p.x + nx * hw, p.z + nz * hw, elev));
-      rightPts.push(toCoord(p.x - nx * hw, p.z - nz * hw, elev));
+      rightPts.push(toCoord(p.x + rx * hwRight, p.z + rz * hwRight, elev));
+      leftPts.push(toCoord(p.x - rx * hwLeft, p.z - rz * hwLeft, elev));
       centerPts.push(toCoord(p.x, p.z, elev + 0.05));
     }
-    const ring = [...leftPts, ...rightPts.reverse(), leftPts[0]];
+    const ring = [...rightPts, ...leftPts.reverse(), rightPts[0]];
     const color = hexToKmlColor(roadColorByTex(r.surfaceTexture), 0.94);
 
     parts.push(`    <Placemark>`);
@@ -120,21 +161,16 @@ export function generateNetworkKML(
   if (network.islands.length > 0) {
     parts.push(`  <Folder><name>Islands</name>`);
     for (const isl of network.islands) {
-      const hl = isl.length * 0.5;
-      const hw = isl.width * 0.5;
       const c = Math.cos(isl.rotation);
       const s = Math.sin(isl.rotation);
-      const corners = [
-        [-hl, -hw],
-        [hl, -hw],
-        [hl, hw],
-        [-hl, hw],
-        [-hl, -hw],
-      ].map(([lx, lz]) => toCoord(isl.x + lx * c - lz * s, isl.z + lx * s + lz * c, is3D ? 0.4 : 0));
+      const poly = getIslandPolygonPoints(isl);
+      const corners = [...poly, poly[0]].map((pt) =>
+        toCoord(isl.x + pt.x * c - pt.z * s, isl.z + pt.x * s + pt.z * c, is3D ? 0.4 : 0),
+      );
       parts.push(`    <Placemark>`);
       parts.push(`      <name>${escapeXml(isl.name)}</name>`);
       parts.push(
-        `      <Style><PolyStyle><color>${hexToKmlColor(isl.surface === 'landscaped' ? '#4ade80' : '#cbd5e1', 0.95)}</color></PolyStyle></Style>`,
+        `      <Style><PolyStyle><color>${hexToKmlColor(isl.surface === 'landscaped' ? '#bdd4ae' : '#cbd5e1', 0.95)}</color></PolyStyle></Style>`,
       );
       parts.push(`      <Polygon><extrude>${is3D ? 1 : 0}</extrude><altitudeMode>${altMode}</altitudeMode><outerBoundaryIs><LinearRing><coordinates>${corners.join(' ')}</coordinates></LinearRing></outerBoundaryIs></Polygon>`);
       parts.push(`    </Placemark>`);
@@ -160,28 +196,24 @@ export function generateNetworkKML(
   if ((network.envProps || []).length > 0) {
     parts.push(`  <Folder><name>Buildings and Landscaping</name>`);
     for (const p of network.envProps || []) {
-      if (p.type.startsWith('building_')) {
-        const bw = (p.width ?? 16) * p.scale * 0.5;
-        const bd = (p.depth ?? 14) * p.scale * 0.5;
-        const bh = (p.height ?? (p.type === 'building_tower' ? 32 : p.type === 'building_mid' ? 16 : 7.5)) * p.scale;
+      if (isBuildingType(p.type)) {
+        const dims = getPropDimensions(p);
+        const bh = dims.height;
         const c = Math.cos(p.rotation);
         const s = Math.sin(p.rotation);
-        const corners = [
-          [-bw, -bd],
-          [bw, -bd],
-          [bw, bd],
-          [-bw, bd],
-          [-bw, -bd],
-        ].map(([lx, lz]) => toCoord(p.x + lx * c - lz * s, p.z + lx * s + lz * c, is3D ? bh : 0));
+        const contour = getPropContourLocal(p);
+        const corners = [...contour, contour[0]].map((pt) =>
+          toCoord(p.x + pt.x * c - pt.z * s, p.z + pt.x * s + pt.z * c, is3D ? bh : 0),
+        );
         parts.push(`    <Placemark>`);
-        parts.push(`      <name>${escapeXml(p.type.replace('_', ' '))}</name>`);
+        parts.push(`      <name>${escapeXml(p.type.replace(/_/g, ' '))}</name>`);
         parts.push(`<Style><PolyStyle><color>${hexToKmlColor(p.color || '#cbd5e1', 0.96)}</color></PolyStyle></Style>`);
         parts.push(`<Polygon><extrude>${is3D ? 1 : 0}</extrude><altitudeMode>${altMode}</altitudeMode><outerBoundaryIs><LinearRing><coordinates>${corners.join(' ')}</coordinates></LinearRing></outerBoundaryIs></Polygon>`);
         parts.push(`    </Placemark>`);
       } else {
         const h = p.type.startsWith('tree_') ? 7 * p.scale : 1.5;
         parts.push(`    <Placemark>`);
-        parts.push(`      <name>${escapeXml(p.type.replace('_', ' '))}</name>`);
+        parts.push(`      <name>${escapeXml(p.type.replace(/_/g, ' '))}</name>`);
         parts.push(`<Point><altitudeMode>${altMode}</altitudeMode><coordinates>${toCoord(p.x, p.z, is3D ? h : 0)}</coordinates></Point>`);
         parts.push(`    </Placemark>`);
       }

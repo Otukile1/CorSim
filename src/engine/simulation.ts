@@ -4,8 +4,12 @@ import {
   buildRoadGeometryMap,
   classifyTurn,
   evalCubicBezier,
+  getBusBayExtraAt,
   getLaneAllowedMovements,
   getLaneLateralOffset,
+  getRoadBusBaySpans,
+  getRoadOuterEdgeDistance,
+  RoadBusBaySpan,
   RoadGeometry,
   roadLaneToWorld,
 } from './geometry';
@@ -159,9 +163,12 @@ export class TrafficSimulation {
 
   public updateNetwork(network: TrafficNetwork, preserveVehicles = true): void {
     const handednessChanged = this.network.handedness !== network.handedness;
+    const prevNodeIds = new Set(this.network.nodes.map((n) => n.id));
     const topologyChanged =
+      this.network.id !== network.id ||
       this.network.roads.length !== network.roads.length ||
-      this.network.nodes.length !== network.nodes.length;
+      this.network.nodes.length !== network.nodes.length ||
+      network.nodes.some((n) => !prevNodeIds.has(n.id));
     const colorModeChanged = this.network.colorMode !== network.colorMode;
 
     this.network = network;
@@ -221,6 +228,12 @@ export class TrafficSimulation {
         v.laneChangeFromLane = undefined;
         v.laneChangeToLane = undefined;
         v.laneChangeProgress = 0;
+        v.laneChangeStartS = undefined;
+        v.laneChangeLengthM = undefined;
+        v.laneChangeFromLat = undefined;
+        v.laneChangeToLat = undefined;
+        v.laneChangeIntentTimer = 0;
+        v.laneChangeTargetLane = undefined;
         v.latOffset = 0;
       }
       v.s = Math.max(0, Math.min(Math.max(0.5, g.usableLength - 0.5), v.s));
@@ -855,6 +868,18 @@ export class TrafficSimulation {
       ? this.vehicles.filter((v) => v.classId === 'emergency')
       : [];
 
+    // Precompute active bus stop bays per road so matching agents pull in, dwell, and merge out
+    const activeBaySpansByRoad = new Map<string, RoadBusBaySpan[]>();
+    const hasBusStops = (this.network.assets || []).some(
+      (a) => a.type === 'bus_stop' && a.mergedWithRoad !== false && a.busStopActive !== false,
+    );
+    if (hasBusStops) {
+      for (const g of this.geoms.values()) {
+        const spans = getRoadBusBaySpans(g, this.network.assets).filter((sp) => sp.asset.busStopActive !== false);
+        if (spans.length > 0) activeBaySpansByRoad.set(g.road.id, spans);
+      }
+    }
+
     // 2. Update every vehicle
     for (const v of this.vehicles) {
       v.travelTime += clampedDt;
@@ -929,9 +954,21 @@ export class TrafficSimulation {
             v.inIntersectionId = null;
             v.intersectionProgress = 0;
             v.laneChangeActive = false;
+            v.laneChangeFromLane = undefined;
+            v.laneChangeToLane = undefined;
             v.laneChangeProgress = 0;
+            v.laneChangeStartS = undefined;
+            v.laneChangeLengthM = undefined;
+            v.laneChangeFromLat = undefined;
+            v.laneChangeToLat = undefined;
+            v.laneChangeIntentTimer = 0;
+            v.laneChangeTargetLane = undefined;
             v.latOffset = 0;
-            v.laneChangeCooldown = 1.2;
+            v.laneChangeCooldown = 0.7;
+            v.busStopAssetId = undefined;
+            v.busStopPhase = undefined;
+            v.busStopDwellTimer = 0;
+            v.visitedBusStopIds = undefined;
             v.turnIntent = this.chooseTurnIntent(v.currentRoadId, v.direction);
             // If current entry lane doesn't match turnIntent arrows, plan a gentle merge shortly after entry
             v.signalFlash = v.turnIntent === 'L' ? 'left' : v.turnIntent === 'R' ? 'right' : 'none';
@@ -951,16 +988,22 @@ export class TrafficSimulation {
         continue;
       }
 
-      // On road segment — find leader in same lane
+      // On road segment — find leader in same lane (skip vehicles pulled off & dwelling in a bus bay)
       const bKey = `${v.currentRoadId}:${v.direction}:${v.laneIndex}`;
       const bucket = laneBuckets.get(bKey) || [];
       const myIdx = bucket.indexOf(v);
       let leaderGap = 9999;
       let leaderSpeed = roadMaxMs;
       if (myIdx >= 0 && myIdx < bucket.length - 1) {
-        const leader = bucket[myIdx + 1];
-        leaderGap = Math.max(0.1, leader.s - v.s - (leader.length + v.length) * 0.5);
-        leaderSpeed = leader.speed;
+        for (let k = myIdx + 1; k < bucket.length; k++) {
+          const leader = bucket[k];
+          if (leader.busStopPhase === 'dwelling' && v.busStopAssetId !== leader.busStopAssetId) {
+            continue;
+          }
+          leaderGap = Math.max(0.1, leader.s - v.s - (leader.length + v.length) * 0.5);
+          leaderSpeed = leader.speed;
+          break;
+        }
       }
 
       // Optional emergency yield slowing if emergency vehicle is behind close
@@ -969,6 +1012,141 @@ export class TrafficSimulation {
         for (const em of activeEmergency) {
           if (em.currentRoadId === v.currentRoadId && em.direction === v.direction && em.s < v.s && v.s - em.s < 28) {
             desiredV = Math.min(desiredV, roadMaxMs * 0.45);
+          }
+        }
+      }
+
+      // Check active bus bay routing for this vehicle class & direction
+      const roadBays = activeBaySpansByRoad.get(geom.road.id);
+      const getBayBoundsS = (sp: RoadBusBaySpan) => {
+        if (v.direction === 'forward') {
+          const sStart = Math.max(0.5, sp.dStart - geom.trimFrom);
+          const sEnd = Math.min(geom.usableLength - 0.5, sp.dEnd - geom.trimFrom);
+          const sStop = Math.max(
+            sStart + 2,
+            Math.min(sEnd - 2, sp.dFullEnd - geom.trimFrom - Math.min(2.2, (sp.dFullEnd - sp.dFullStart) * 0.25)),
+          );
+          return { sStart, sStop, sEnd };
+        }
+        const sStart = Math.max(0.5, geom.length - geom.trimTo - sp.dEnd);
+        const sEnd = Math.min(geom.usableLength - 0.5, geom.length - geom.trimTo - sp.dStart);
+        const sStop = Math.max(
+          sStart + 2,
+          Math.min(sEnd - 2, geom.length - geom.trimTo - sp.dFullStart - Math.min(2.2, (sp.dFullEnd - sp.dFullStart) * 0.25)),
+        );
+        return { sStart, sStop, sEnd };
+      };
+      let targetBay: RoadBusBaySpan | undefined;
+      if (roadBays && roadBays.length > 0) {
+        if (v.busStopAssetId) {
+          targetBay = roadBays.find((sp) => sp.assetId === v.busStopAssetId);
+          if (!targetBay) {
+            v.busStopAssetId = undefined;
+            v.busStopPhase = undefined;
+            v.busStopDwellTimer = 0;
+          }
+        }
+        if (!targetBay) {
+          let bestS = Infinity;
+          for (const sp of roadBays) {
+            if (sp.direction !== v.direction) continue;
+            if (v.visitedBusStopIds?.includes(sp.assetId)) continue;
+            const served = sp.asset.servedClasses && sp.asset.servedClasses.length > 0 ? sp.asset.servedClasses : ['bus'];
+            if (!served.includes(v.classId)) continue;
+            const { sStop, sEnd } = getBayBoundsS(sp);
+            if (sEnd <= Math.max(0.5, sStop - 40)) continue;
+            if (v.s < sStop + 1.5 && sStop < bestS) {
+              bestS = sStop;
+              targetBay = sp;
+            }
+          }
+          if (targetBay) {
+            v.busStopAssetId = targetBay.assetId;
+            v.busStopPhase = 'approaching';
+          }
+        }
+      }
+      let bayTargetLatOffset: number | null = null;
+      let baySignalOverride: 'none' | 'left' | 'right' | null = null;
+      let bayMustStop = false;
+      const lanesCountNow = v.direction === 'forward' ? geom.road.lanesForward : geom.road.lanesBackward;
+      const outerLaneIdx = Math.max(0, lanesCountNow - 1);
+      if (targetBay) {
+        const { sStart, sStop, sEnd } = getBayBoundsS(targetBay);
+        const curD = v.direction === 'forward' ? geom.trimFrom + v.s : geom.length - geom.trimTo - v.s;
+        const extraAtD = getBusBayExtraAt(roadBays!, targetBay.side, curD);
+        const outerEdge = getRoadOuterEdgeDistance(geom, targetBay.side);
+        const outerLaneLatAbs = Math.abs(getLaneLateralOffset(geom, v.direction, outerLaneIdx, 0));
+        const maxShift = Math.max(
+          0.6,
+          outerEdge + Math.min(targetBay.extraWidth * 0.62, Math.max(0.5, targetBay.extraWidth - v.width * 0.5)) - outerLaneLatAbs,
+        );
+        const taperFrac = Math.max(0, Math.min(1, extraAtD / Math.max(0.5, targetBay.extraWidth)));
+        const rightSign = v.direction === 'forward' ? 1 : -1;
+        const towardBaySignal: 'left' | 'right' = targetBay.side * rightSign > 0 ? 'right' : 'left';
+        const towardRoadSignal: 'left' | 'right' = targetBay.side * rightSign > 0 ? 'left' : 'right';
+
+        if (v.busStopPhase === 'approaching') {
+          if (v.s >= sStart - 22 && v.s <= sStop + 1.5) {
+            baySignalOverride = towardBaySignal;
+            desiredV = Math.min(desiredV, v.s >= sStart ? 6.0 : 9.5);
+          }
+          if (v.laneIndex === outerLaneIdx && v.s >= sStart && v.s <= sStop + 1.0) {
+            bayTargetLatOffset = targetBay.side * maxShift * Math.max(taperFrac, Math.min(1, (v.s - sStart) / Math.max(4, sStop - sStart)));
+          }
+          const distToBayStop = Math.max(0, sStop - v.s);
+          if (v.laneIndex === outerLaneIdx && distToBayStop < 20) {
+            bayMustStop = true;
+            if (distToBayStop < leaderGap) {
+              leaderGap = Math.max(0.05, distToBayStop);
+              leaderSpeed = 0;
+            }
+          }
+          if (v.laneIndex === outerLaneIdx && v.s >= sStop - 1.4 && v.speed < 1.1) {
+            v.busStopPhase = 'dwelling';
+            v.busStopDwellTimer = Math.max(1, targetBay.asset.busStopDwellSec ?? 6);
+            bayTargetLatOffset = targetBay.side * maxShift;
+            v.speed = 0;
+            v.accel = 0;
+            v.braking = true;
+          } else if (v.s > sEnd + 1) {
+            // Missed the bay (e.g. blocked in inner lane), mark visited and move on
+            v.visitedBusStopIds = [...(v.visitedBusStopIds || []), targetBay.assetId];
+            v.busStopAssetId = undefined;
+            v.busStopPhase = undefined;
+            targetBay = undefined;
+          }
+        } else if (v.busStopPhase === 'dwelling') {
+          v.busStopDwellTimer = Math.max(0, (v.busStopDwellTimer ?? 0) - clampedDt);
+          v.latOffset = targetBay.side * maxShift;
+          v.stoppedTime += clampedDt;
+          if (v.busStopDwellTimer <= 0) {
+            v.busStopPhase = 'exiting';
+            v.visitedBusStopIds = [...(v.visitedBusStopIds || []), targetBay.assetId];
+            baySignalOverride = towardRoadSignal;
+            desiredV = Math.min(desiredV, 8.0);
+            bayTargetLatOffset = targetBay.side * maxShift * taperFrac;
+          } else {
+            v.speed = 0;
+            v.accel = 0;
+            v.braking = true;
+            v.signalFlash = v.busStopDwellTimer < 1.5 ? towardRoadSignal : towardBaySignal;
+            const pos = roadLaneToWorld(geom, v.direction, v.laneIndex, v.s, v.latOffset);
+            v.x = pos.x;
+            v.z = pos.z;
+            v.heading = pos.heading;
+            continue;
+          }
+        } else if (v.busStopPhase === 'exiting') {
+          baySignalOverride = towardRoadSignal;
+          desiredV = Math.min(desiredV, 8.0);
+          bayTargetLatOffset = targetBay.side * maxShift * taperFrac;
+          if (v.s >= sEnd + 1.0) {
+            v.busStopAssetId = undefined;
+            v.busStopPhase = undefined;
+            v.busStopDwellTimer = 0;
+            bayTargetLatOffset = 0;
+            targetBay = undefined;
           }
         }
       }
@@ -1093,6 +1271,27 @@ export class TrafficSimulation {
         leaderSpeed = 0;
       }
 
+      // Advance cooperative speed modulation when searching for a mandatory lane-change gap
+      const lanesCountPre = v.direction === 'forward' ? geom.road.lanesForward : geom.road.lanesBackward;
+      const canTurnHerePre =
+        !nextNode ||
+        nextNode.controlType === 'external' ||
+        this.isLaneEligibleForTurn(geom, v.direction, v.laneIndex, v.turnIntent, v.classId);
+      if (!v.laneChangeActive && !canTurnHerePre && !targetBay && lanesCountPre > 1 && distToStop > 4) {
+        const eligiblePre = this.getEligibleLanesForTurn(geom, v.direction, v.turnIntent, v.classId);
+        if (eligiblePre.length > 0) {
+          let lanesNeeded = Math.abs(eligiblePre[0] - v.laneIndex);
+          for (const el of eligiblePre) lanesNeeded = Math.min(lanesNeeded, Math.abs(el - v.laneIndex));
+          const mergeHorizon = Math.max(48, lanesNeeded * 36 + v.speed * 3.0);
+          if (distToStop < mergeHorizon) {
+            // Gently moderate speed so we can smoothly slot into an opening instead of charging to the stop bar
+            const urgencyFrac = Math.max(0, Math.min(1, 1 - distToStop / Math.max(12, mergeHorizon)));
+            const coopCap = Math.max(4.5, desiredV * (1 - 0.38 * urgencyFrac));
+            desiredV = Math.min(desiredV, coopCap);
+          }
+        }
+      }
+
       // Intelligent Driver Model (IDM)
       const aMax = spec.maxAccel * dp.accelScale;
       const bComf = spec.comfortDecel * dp.decelScale;
@@ -1112,7 +1311,7 @@ export class TrafficSimulation {
 
       v.accel = accel;
       v.speed = Math.max(0, v.speed + accel * clampedDt);
-      v.braking = accel < -0.6 || (v.speed < 0.8 && mustStopAtBar);
+      v.braking = accel < -0.6 || (v.speed < 0.8 && (mustStopAtBar || bayMustStop));
 
       const dS = v.speed * clampedDt;
       v.s += dS;
@@ -1133,44 +1332,112 @@ export class TrafficSimulation {
       }
 
       const lanesCount = v.direction === 'forward' ? geom.road.lanesForward : geom.road.lanesBackward;
+      const rightSign = v.direction === 'forward' ? 1 : -1;
 
-      // Helper to test whether shifting into targetLane is safe (checks both front and rear gaps)
-      const isTargetLaneSafe = (tl: number, urgent: boolean): boolean => {
-        if (tl < 0 || tl >= lanesCount || tl === v.laneIndex) return false;
+      // Kinematic target-lane safety check (current gap + relative-speed closing buffer)
+      const evaluateTargetLane = (tl: number, urgent: boolean): { safe: boolean; leadGap: number; leadSpeed: number } => {
+        if (tl < 0 || tl >= lanesCount || tl === v.laneIndex) {
+          return { safe: false, leadGap: 0, leadSpeed: 0 };
+        }
         const adj = laneBuckets.get(`${v.currentRoadId}:${v.direction}:${tl}`) || [];
-        const frontReq = urgent ? 3.8 : 7.0;
-        const rearReq = urgent ? 3.2 : 6.0;
+        const baseFront = (urgent ? 3.2 : 6.0) + Math.min(6.0, v.speed * (urgent ? 0.32 : 0.65));
+        const baseRear = (urgent ? 2.8 : 5.5) + Math.min(5.0, v.speed * (urgent ? 0.25 : 0.55));
+        const politeness = dp.laneChangePoliteness ?? 0.45;
+        let bestLeadGap = 999;
+        let bestLeadSpeed = desiredV;
+
         for (const o of adj) {
           if (o.id === v.id) continue;
           const ds = o.s - v.s;
           const halfSum = (o.length + v.length) * 0.5;
-          if (ds >= 0 && ds < halfSum + frontReq) return false;
-          if (ds < 0 && -ds < halfSum + rearReq) return false;
+          if (ds >= 0) {
+            const frontGap = ds - halfSum;
+            const closingFront = Math.max(0, v.speed - o.speed);
+            const reqFront = baseFront + closingFront * (urgent ? 0.9 : 1.75);
+            if (frontGap < reqFront) return { safe: false, leadGap: 0, leadSpeed: 0 };
+            if (frontGap < bestLeadGap) {
+              bestLeadGap = frontGap;
+              bestLeadSpeed = o.speed;
+            }
+          } else {
+            const rearGap = -ds - halfSum;
+            const closingRear = Math.max(0, o.speed - v.speed);
+            // Honor politeness: never cut off fast-approaching traffic in the adjacent lane
+            const rearTtc = urgent ? 1.0 : 1.65 + politeness * 1.1;
+            const reqRear = baseRear + closingRear * rearTtc;
+            if (rearGap < reqRear) return { safe: false, leadGap: 0, leadSpeed: 0 };
+          }
         }
-        return true;
+        return { safe: true, leadGap: bestLeadGap, leadSpeed: bestLeadSpeed };
       };
 
-      const startGradualLaneChange = (toLane: number) => {
-        const speedFactor = Math.max(0.78, Math.min(1.18, 12 / Math.max(6, v.speed)));
-        const heavyBonus = spec.isHeavy ? 1.0 : 0;
-        const baseDur = (2.6 + (v.length > 6 ? 0.6 : 0) + heavyBonus) * speedFactor;
+      const isTargetLaneSafe = (tl: number, urgent: boolean): boolean => evaluateTargetLane(tl, urgent).safe;
+
+      // Start an arc-length parameterized quintic S-curve lane change (never slides in place!)
+      const startGradualLaneChange = (toLane: number, urgent: boolean) => {
+        const fromLat = getLaneLateralOffset(geom, v.direction, v.laneIndex, v.latOffset);
+        const toLat = getLaneLateralOffset(geom, v.direction, toLane, 0);
+        const deltaAbs = Math.abs(toLat - fromLat);
+        if (deltaAbs < 0.08) {
+          v.laneIndex = toLane;
+          v.latOffset = 0;
+          return;
+        }
+        const heavyMult = spec.isHeavy ? 1.32 : v.length > 6 ? 1.15 : 1.0;
+        const speedRef = Math.max(6.5, v.speed);
+        const baseLen = speedRef * (urgent ? 2.15 : 2.95) * heavyMult;
+        // Enforce minimum geometry ratio so peak steering yaw stays realistic (<= ~15-17 deg)
+        const minGeomLen = Math.max(urgent ? 14 : 19, deltaAbs * (urgent ? 4.8 : 6.2));
+        const maxRemain = Math.max(minGeomLen * 0.72, Math.max(12, distToStop - 3.5));
+        const lengthM = Math.max(
+          Math.min(minGeomLen, maxRemain),
+          Math.min(58 * heavyMult, baseLen, maxRemain),
+        );
         v.laneChangeActive = true;
         v.laneChangeFromLane = v.laneIndex;
         v.laneChangeToLane = toLane;
+        v.laneChangeStartS = v.s;
+        v.laneChangeLengthM = Math.max(10, lengthM);
+        v.laneChangeFromLat = fromLat;
+        v.laneChangeToLat = toLat;
         v.laneChangeProgress = 0;
-        v.laneChangeDuration = Math.max(2.3, Math.min(4.6, baseDur));
+        v.laneChangeIntentTimer = 0;
+        v.laneChangeTargetLane = undefined;
+        v.laneChangeDuration = v.laneChangeLengthM / Math.max(4, v.speed);
       };
 
-      // Priority 1: Mandatory gradual lane change if current lane arrows or lane controls do NOT permit v
-      const canTurnHere =
-        !nextNode ||
-        nextNode.controlType === 'external' ||
-        this.isLaneEligibleForTurn(geom, v.direction, v.laneIndex, v.turnIntent, v.classId);
+      // Priority 1: Mandatory advance lane change if current lane does NOT permit v.turnIntent
+      const canTurnHere = canTurnHerePre;
 
       let laneChangeYawTilt = 0;
       let laneChangeSignal: 'none' | 'left' | 'right' | null = null;
 
-      if (!v.laneChangeActive && !canTurnHere && lanesCount > 1 && v.s > 2.5 && distToStop > 5.5) {
+      // Priority 0: Move into kerbside lane WELL in advance when approaching an assigned bus bay
+      if (
+        !v.laneChangeActive &&
+        targetBay &&
+        v.busStopPhase === 'approaching' &&
+        v.laneIndex !== outerLaneIdx &&
+        lanesCount > 1 &&
+        v.s > 1.5
+      ) {
+        const { sStart } = getBayBoundsS(targetBay);
+        const lanesToKerb = Math.abs(outerLaneIdx - v.laneIndex);
+        const busHorizon = Math.max(58, lanesToKerb * 36 + v.speed * 4.2);
+        if (v.s >= sStart - busHorizon) {
+          const stepLane = v.laneIndex + Math.sign(outerLaneIdx - v.laneIndex);
+          const fromL = getLaneLateralOffset(geom, v.direction, v.laneIndex, 0);
+          const toL = getLaneLateralOffset(geom, v.direction, stepLane, 0);
+          laneChangeSignal = (toL - fromL) * rightSign < 0 ? 'left' : 'right';
+          const urgent = v.s >= sStart - 22;
+          if (v.speed > 0.6 && (v.laneChangeCooldown ?? 0) <= 0 && isTargetLaneSafe(stepLane, urgent)) {
+            startGradualLaneChange(stepLane, urgent);
+          }
+        }
+      }
+
+      // Mandatory advance turn-lane alignment (starts as soon as inside generous horizon, with pre-blink)
+      if (!v.laneChangeActive && !canTurnHere && !targetBay && lanesCount > 1 && v.s > 1.0 && distToStop > 4.0) {
         const eligible = this.getEligibleLanesForTurn(geom, v.direction, v.turnIntent, v.classId);
         if (eligible.length > 0) {
           let nearest = eligible[0];
@@ -1183,17 +1450,22 @@ export class TrafficSimulation {
             }
           }
           const stepLane = v.laneIndex + Math.sign(nearest - v.laneIndex);
-          const urgent = distToStop < 26;
-          // Signal intent to merge toward the arrow-permitted lane even while waiting for a gap
+          const lanesNeeded = Math.abs(nearest - v.laneIndex);
+          const urgent = distToStop < Math.max(24, lanesNeeded * 20);
           const fromL = getLaneLateralOffset(geom, v.direction, v.laneIndex, 0);
           const toL = getLaneLateralOffset(geom, v.direction, stepLane, 0);
-          const rightSign = v.direction === 'forward' ? 1 : -1;
           laneChangeSignal = (toL - fromL) * rightSign < 0 ? 'left' : 'right';
 
-          if (v.speed > 0.9 && (v.laneChangeCooldown ?? 0) <= 0 && isTargetLaneSafe(stepLane, urgent)) {
-            startGradualLaneChange(stepLane);
-          } else if (distToStop < 16 && v.speed < 2.2) {
-            // If stuck in wrong arrow lane right at the stop bar with no gap, adopt an allowed arrow movement
+          if (v.speed > 0.6 && (v.laneChangeCooldown ?? 0) <= 0 && isTargetLaneSafe(stepLane, urgent)) {
+            // Brief anticipation blinker before steering (skipped when urgent near stop bar)
+            if (!urgent && (v.laneChangeTargetLane !== stepLane || (v.laneChangeIntentTimer ?? 0) < 0.4)) {
+              v.laneChangeTargetLane = stepLane;
+              v.laneChangeIntentTimer = (v.laneChangeIntentTimer ?? 0) + clampedDt;
+            } else {
+              startGradualLaneChange(stepLane, urgent);
+            }
+          } else if (distToStop < 11 && v.speed < 1.8) {
+            // Last resort if trapped right at the stop bar with zero gap: adopt an allowed arrow movement
             const allowedHere = getLaneAllowedMovements(geom.road, v.direction, v.laneIndex, this.network.handedness);
             const avail = this.getOutgoingOptions(nextNode!, geom.road.id, v.direction);
             const validOpt = avail.find((o) => allowedHere.includes(o.turn));
@@ -1204,84 +1476,128 @@ export class TrafficSimulation {
         }
       }
 
-      // Priority 2: Discretionary overtaking lane change (only into lanes that ALSO permit v.turnIntent!)
+      // Priority 2: Discretionary overtaking lane change (MOBIL-style gain check + turn compatibility + pre-blink!)
       if (
         !v.laneChangeActive &&
         canTurnHere &&
+        !targetBay &&
         (v.laneChangeCooldown ?? 0) <= 0 &&
         !mustStopAtBar &&
-        leaderGap < 18 &&
-        leaderSpeed < desiredV * 0.72 &&
-        distToStop > 26 &&
-        v.s > 7 &&
-        v.speed > 2.2 &&
+        leaderGap < Math.max(20, v.speed * 1.9) &&
+        leaderSpeed < desiredV * 0.78 &&
+        distToStop > Math.max(42, v.speed * 3.4) &&
+        v.s > 6 &&
+        v.speed > 2.8 &&
         lanesCount > 1
       ) {
         const tryLanes = [v.laneIndex - 1, v.laneIndex + 1].filter((l) => l >= 0 && l < lanesCount);
+        let bestLane = -1;
+        let bestGain = 0;
         for (const tl of tryLanes) {
           if (
             nextNode &&
             nextNode.controlType !== 'external' &&
-            !this.isLaneEligibleForTurn(geom, v.direction, tl, v.turnIntent)
+            !this.isLaneEligibleForTurn(geom, v.direction, tl, v.turnIntent, v.classId)
           ) {
             continue;
           }
-          if (isTargetLaneSafe(tl, false)) {
-            startGradualLaneChange(tl);
-            break;
+          const check = evaluateTargetLane(tl, false);
+          if (!check.safe) continue;
+          // Require meaningful speed or headway gain so drivers don't weave unnecessarily
+          const gapGain = Math.min(45, check.leadGap) - Math.min(45, leaderGap);
+          const speedGain = check.leadSpeed - leaderSpeed;
+          const score = gapGain * 0.45 + speedGain * 2.2;
+          if (score > 6.5 && score > bestGain) {
+            bestGain = score;
+            bestLane = tl;
           }
+        }
+        if (bestLane >= 0) {
+          const fromL = getLaneLateralOffset(geom, v.direction, v.laneIndex, 0);
+          const toL = getLaneLateralOffset(geom, v.direction, bestLane, 0);
+          laneChangeSignal = (toL - fromL) * rightSign < 0 ? 'left' : 'right';
+          if (v.laneChangeTargetLane !== bestLane || (v.laneChangeIntentTimer ?? 0) < 0.55) {
+            v.laneChangeTargetLane = bestLane;
+            v.laneChangeIntentTimer = (v.laneChangeIntentTimer ?? 0) + clampedDt;
+          } else {
+            startGradualLaneChange(bestLane, false);
+          }
+        } else if (v.laneChangeTargetLane !== undefined && canTurnHere) {
+          v.laneChangeTargetLane = undefined;
+          v.laneChangeIntentTimer = 0;
         }
       }
 
-      // Advance active gradual quintic S-curve lane change
+      // Advance active gradual arc-length quintic S-curve lane change (ZERO sideways sliding when stopped!)
       if (
         v.laneChangeActive &&
         v.laneChangeFromLane !== undefined &&
         v.laneChangeToLane !== undefined
       ) {
-        const dur = Math.max(2.0, v.laneChangeDuration ?? 3.0);
-        // Scale progress mildly by movement so stopped vehicles don't crab sideways in place!
-        const moveScale = v.speed < 0.8 ? 0.15 : Math.min(1.15, Math.max(0.55, v.speed / 6.0));
-        const pNext = Math.min(1.0, (v.laneChangeProgress ?? 0) + (clampedDt * moveScale) / dur);
-        v.laneChangeProgress = pNext;
+        const startS = v.laneChangeStartS ?? v.s;
+        const lengthM = Math.max(10, v.laneChangeLengthM ?? 28);
+        const fromLat =
+          v.laneChangeFromLat ?? getLaneLateralOffset(geom, v.direction, v.laneChangeFromLane, 0);
+        const toLat =
+          v.laneChangeToLat ?? getLaneLateralOffset(geom, v.direction, v.laneChangeToLane, 0);
 
-        const fromLat = getLaneLateralOffset(geom, v.direction, v.laneChangeFromLane, 0);
-        const toLat = getLaneLateralOffset(geom, v.direction, v.laneChangeToLane, 0);
-        // Quintic smoothstep: zero velocity AND zero acceleration at start and end
-        const smooth = pNext * pNext * pNext * (pNext * (pNext * 6 - 15) + 10);
-        const dsDp = 30 * pNext * pNext * (pNext - 1) * (pNext - 1);
+        // Progress strictly follows longitudinal distance s — if vehicle stops, lateral motion pauses naturally
+        const u = Math.max(0, Math.min(1, (v.s - startS) / lengthM));
+        v.laneChangeProgress = u;
+
+        // Quintic smoothstep: zero lateral velocity AND zero lateral acceleration at entry & exit
+        const smooth = u * u * u * (u * (u * 6 - 15) + 10);
+        const dSmoothDu = 30 * u * u * (u - 1) * (u - 1);
         const curLat = fromLat + (toLat - fromLat) * smooth;
 
-        // Flip logical laneIndex seamlessly at midpoint with zero jump
-        if (pNext >= 0.5) {
+        // Seamless logical lane switch at midpoint with zero positional jump
+        if (u >= 0.5) {
           v.laneIndex = v.laneChangeToLane;
         }
         const myBaseLat = getLaneLateralOffset(geom, v.direction, v.laneIndex, 0);
         v.latOffset = curLat - myBaseLat;
 
-        // Compute realistic steering yaw angle & turn-signal direction
-        const rightSign = v.direction === 'forward' ? 1 : -1;
-        const dLatDt = (toLat - fromLat) * ((dsDp * moveScale) / dur);
-        const vRight = dLatDt * rightSign;
-        laneChangeYawTilt = Math.max(-0.28, Math.min(0.28, Math.atan2(vRight, Math.max(3.0, v.speed))));
+        // Exact tangent steering yaw angle matching dy/ds so nose points strictly along motion vector
+        const dyDs = ((toLat - fromLat) * dSmoothDu) / lengthM;
+        laneChangeYawTilt = Math.max(-0.28, Math.min(0.28, Math.atan(dyDs * rightSign)));
         laneChangeSignal = (toLat - fromLat) * rightSign < 0 ? 'left' : 'right';
 
-        if (pNext >= 1.0) {
+        if (u >= 1.0) {
           v.laneChangeActive = false;
           v.laneIndex = v.laneChangeToLane;
           v.laneChangeFromLane = undefined;
           v.laneChangeToLane = undefined;
+          v.laneChangeStartS = undefined;
+          v.laneChangeLengthM = undefined;
+          v.laneChangeFromLat = undefined;
+          v.laneChangeToLat = undefined;
           v.laneChangeProgress = 0;
+          v.laneChangeIntentTimer = 0;
+          v.laneChangeTargetLane = undefined;
           v.latOffset = 0;
-          v.laneChangeCooldown = 2.6 + this.rng.next() * 1.8;
+          v.laneChangeCooldown = 3.2 + this.rng.next() * 2.2;
         }
-      } else {
-        // Gentle residual damping when no lane change is active
-        v.latOffset *= Math.exp(-2.2 * clampedDt);
-        if (Math.abs(v.latOffset) < 0.015) v.latOffset = 0;
+      } else if (bayTargetLatOffset !== null) {
+        // Steer into or out of the bus bay proportional to forward arc traveled (no sliding when stopped!)
+        const diffLat = bayTargetLatOffset - v.latOffset;
+        const maxLatStep = Math.max(0.0, dS * 0.30);
+        const stepLat = Math.sign(diffLat) * Math.min(Math.abs(diffLat), maxLatStep);
+        v.latOffset += stepLat;
+        const dyDs = dS > 0.005 ? stepLat / dS : 0;
+        laneChangeYawTilt = Math.max(-0.24, Math.min(0.24, Math.atan(dyDs * rightSign)));
+      } else if (Math.abs(v.latOffset) > 0.001) {
+        // Residual centering tied to forward movement so stopped vehicles never shift sideways
+        const decay = Math.exp(-0.28 * dS);
+        const prevLat = v.latOffset;
+        v.latOffset *= decay;
+        if (Math.abs(v.latOffset) < 0.012) v.latOffset = 0;
+        const dyDs = dS > 0.005 ? (v.latOffset - prevLat) / dS : 0;
+        laneChangeYawTilt = Math.max(-0.18, Math.min(0.18, Math.atan(dyDs * rightSign)));
       }
 
-      if (laneChangeSignal) {
+      if (baySignalOverride) {
+        v.signalFlash = baySignalOverride;
+      } else if (laneChangeSignal) {
         v.signalFlash = laneChangeSignal;
       } else {
         v.signalFlash = v.turnIntent === 'L' ? 'left' : v.turnIntent === 'R' ? 'right' : 'none';
@@ -1312,8 +1628,22 @@ export class TrafficSimulation {
           rec.delays.shift();
         }
 
-        // Pick outgoing road STRICTLY obeying the lane's painted movement arrows!
-        const allOutgoing = this.getOutgoingOptions(nextNode, geom.road.id, v.direction);
+        // Pick outgoing road obeying lane movement arrows AND user connector overrides (disabled/deleted/moved toLane)
+        const overrides = (this.network.connectorOverrides || []).filter(
+          (ov) =>
+            ov.nodeId === nextNode.id &&
+            ov.fromRoadId === geom.road.id &&
+            ov.fromDir === v.direction &&
+            ov.fromLane === v.laneIndex,
+        );
+        const allOutgoingRaw = this.getOutgoingOptions(nextNode, geom.road.id, v.direction);
+        const allOutgoing = allOutgoingRaw.filter((o) => {
+          const matchingOvs = overrides.filter(
+            (ov) => ov.toRoadId === o.roadId && ov.toDir === o.direction,
+          );
+          if (matchingOvs.length === 0) return true;
+          return matchingOvs.some((ov) => !ov.disabled && !ov.deleted);
+        });
         if (allOutgoing.length === 0) {
           this.completedVehicles++;
           this.lastCompletionTimes.push(this.simTime);
@@ -1333,7 +1663,13 @@ export class TrafficSimulation {
         }
 
         const outLanes = chosen.direction === 'forward' ? outGeom.road.lanesForward : outGeom.road.lanesBackward;
-        const nextLane = Math.min(outLanes - 1, v.laneIndex);
+        const activeOv = overrides.find(
+          (ov) => !ov.disabled && !ov.deleted && ov.toRoadId === chosen!.roadId && ov.toDir === chosen!.direction,
+        );
+        const nextLane = Math.max(
+          0,
+          Math.min(outLanes - 1, activeOv ? activeOv.toLane : v.laneIndex),
+        );
 
         const p0 = { x: v.x, z: v.z };
         const endPos = roadLaneToWorld(outGeom, chosen.direction, nextLane, 0.2);

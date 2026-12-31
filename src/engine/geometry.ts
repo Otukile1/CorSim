@@ -1,15 +1,4 @@
-import {
-  DriveHandedness,
-  IntersectionNode,
-  LaneMarkingStyle,
-  RoadSegment,
-  RoadsideFacilityOrder,
-  RoadsideFacilityPosition,
-  StreetAsset,
-  TrafficIsland,
-  TrafficNetwork,
-  TurnMovement,
-} from '../types/traffic';
+import { ConnectorOverride, DriveHandedness, IntersectionNode, RoadSegment, StreetAsset, TrafficNetwork, TurnMovement } from '../types/traffic';
 import { getRoadLaneLayout } from './world';
 
 export interface Vec2 {
@@ -47,304 +36,18 @@ export interface RoadGeometry {
   trimTo: number;   // setback distance from toNode center to stop bar / curb line
   usableLength: number;
   medianHalf: number;
+  medianShoulder: number;
+  shoulderLeft: number;
+  shoulderRight: number;
   forwardWidth: number;
   backwardWidth: number;
+  leftHalfWidth: number; // exact distance from centerline to -rx/-rz outer pavement edge
+  rightHalfWidth: number; // exact distance from centerline to +rx/+rz outer pavement edge
   halfWidthTotal: number;
   sideSign: number;
   isCurved: boolean;
   controlPoints: Vec2[]; // [fromNode, ...splicePoints, toNode]
   samples: RoadSample[];
-}
-
-export interface BusBayDetour {
-  side: 1 | -1;
-  start: number;
-  bayStart: number;
-  bayEnd: number;
-  end: number;
-  offset: number;
-}
-
-export interface LaneMarkingLine {
-  offset: number;
-  dashed: boolean;
-}
-
-export interface RoadsideFacilityBand {
-  facility: 'bike' | 'sidewalk' | 'shoulder';
-  inner: number;
-  outer: number;
-  position: RoadsideFacilityPosition;
-}
-
-export interface RoadsideFacilityRange {
-  startD: number;
-  endD: number;
-}
-
-export function getBusBayShapePoints(length = 16, width = 3.4): Vec2[] {
-  const halfLength = Math.max(2, length) * 0.5;
-  const halfWidth = Math.max(1, width) * 0.5;
-  const taperLength = Math.min(halfLength * 0.6, Math.max(2.5, width * 1.1));
-  return [
-    { x: -halfLength, z: -halfWidth },
-    { x: -halfLength + taperLength, z: halfWidth },
-    { x: halfLength - taperLength, z: halfWidth },
-    { x: halfLength, z: -halfWidth },
-  ];
-}
-
-export function getLaneMarkingLines(style: LaneMarkingStyle): LaneMarkingLine[] {
-  switch (style) {
-    case 'solid':
-      return [{ offset: 0, dashed: false }];
-    case 'double_solid':
-      return [
-        { offset: -0.18, dashed: false },
-        { offset: 0.18, dashed: false },
-      ];
-    case 'double_solid_broken':
-      return [
-        { offset: -0.24, dashed: false },
-        { offset: 0, dashed: true },
-        { offset: 0.24, dashed: false },
-      ];
-    case 'broken':
-    default:
-      return [{ offset: 0, dashed: true }];
-  }
-}
-
-function isMedianSide(road: RoadSegment): boolean {
-  return road.lanesForward > 0 && road.lanesBackward > 0 && road.medianType !== 'none';
-}
-
-function hasSide(side: 'left' | 'right', option: RoadSegment['sidewalkSide']): boolean {
-  return option === 'both' || option === side;
-}
-
-function getFacilityOrder(road: RoadSegment): RoadsideFacilityOrder {
-  return road.roadsideFacilityOrder ?? 'bike_sidewalk';
-}
-
-function getInnerRoadsideFacilityWidth(road: RoadSegment, side: 1 | -1): number {
-  if (!isMedianSide(road)) return 0;
-  const sideName = side === 1 ? 'right' : 'left';
-  const facilities = getFacilityOrder(road) === 'bike_sidewalk' ? ['bike', 'sidewalk'] as const : ['sidewalk', 'bike'] as const;
-  let width = road.shoulderPosition === 'median' ? Math.max(0, road.shoulderWidth ?? 0) : 0;
-  for (const facility of facilities) {
-    if (facility === 'bike' && road.bikeLaneEnabled && road.bikeLanePosition === 'median' && hasSide(sideName, road.bikeLaneSide ?? (road.bikeLaneBothSides !== false ? 'both' : 'right'))) {
-      width += Math.max(0, road.bikeLaneOffsetM ?? 0) + Math.max(1, road.bikeLaneWidth ?? 1.5);
-    }
-    if (facility === 'sidewalk' && road.sidewalksEnabled && road.sidewalkPosition === 'median' && hasSide(sideName, road.sidewalkSide ?? 'both')) {
-      width += Math.max(0, road.sidewalkOffsetM ?? 0) + Math.max(0.8, road.sidewalkWidth ?? 1.8);
-    }
-  }
-  return width;
-}
-
-export function getRoadsideFacilityBands(
-  geom: RoadGeometry,
-  side: 1 | -1,
-): RoadsideFacilityBand[] {
-  const { road, medianHalf } = geom;
-  const sideName = side === 1 ? 'right' : 'left';
-  const medianAvailable = isMedianSide(road);
-  const bands: RoadsideFacilityBand[] = [];
-  const facilities = getFacilityOrder(road) === 'bike_sidewalk' ? ['bike', 'sidewalk'] as const : ['sidewalk', 'bike'] as const;
-
-  let innerCursor = medianHalf;
-  if (medianAvailable && road.shoulderPosition === 'median' && (road.shoulderWidth ?? 0) > 0) {
-    const outer = innerCursor + road.shoulderWidth;
-    bands.push({ facility: 'shoulder', inner: innerCursor, outer, position: 'median' });
-    innerCursor = outer;
-  }
-  for (const facility of facilities) {
-    const isBike = facility === 'bike';
-    const enabled = isBike ? road.bikeLaneEnabled : road.sidewalksEnabled;
-    const selectedSide = isBike
-      ? road.bikeLaneSide ?? (road.bikeLaneBothSides !== false ? 'both' : 'right')
-      : road.sidewalkSide ?? 'both';
-    const position = isBike ? road.bikeLanePosition ?? 'outside' : road.sidewalkPosition ?? 'outside';
-    if (!enabled || !hasSide(sideName, selectedSide) || position !== 'median' || !medianAvailable) continue;
-    const width = isBike ? Math.max(1, road.bikeLaneWidth ?? 1.5) : Math.max(0.8, road.sidewalkWidth ?? 1.8);
-    const offset = isBike ? Math.max(0, road.bikeLaneOffsetM ?? 0) : Math.max(0, road.sidewalkOffsetM ?? 0);
-    innerCursor += offset;
-    const outer = innerCursor + width;
-    bands.push({ facility, inner: innerCursor, outer, position: 'median' });
-    innerCursor = outer;
-  }
-
-  let outerCursor = Math.max(getRoadOuterEdgeDistance(geom, side), geom.halfWidthTotal);
-  for (const facility of facilities) {
-    const isBike = facility === 'bike';
-    const enabled = isBike ? road.bikeLaneEnabled : road.sidewalksEnabled;
-    const selectedSide = isBike
-      ? road.bikeLaneSide ?? (road.bikeLaneBothSides !== false ? 'both' : 'right')
-      : road.sidewalkSide ?? 'both';
-    const position = isBike ? road.bikeLanePosition ?? 'outside' : road.sidewalkPosition ?? 'outside';
-    if (!enabled || !hasSide(sideName, selectedSide) || (position === 'median' && medianAvailable)) continue;
-    const width = isBike ? Math.max(1, road.bikeLaneWidth ?? 1.5) : Math.max(0.8, road.sidewalkWidth ?? 1.8);
-    const offset = isBike ? Math.max(0, road.bikeLaneOffsetM ?? 0) : Math.max(0, road.sidewalkOffsetM ?? 0);
-    outerCursor += offset;
-    const outer = outerCursor + width;
-    bands.push({ facility, inner: outerCursor, outer, position: 'outside' });
-    outerCursor = outer;
-  }
-  const shoulderIsInner = road.shoulderPosition === 'median' && medianAvailable;
-  if (!shoulderIsInner && (road.shoulderWidth ?? 0) > 0) {
-    const outer = Math.max(getRoadOuterEdgeDistance(geom, side), geom.halfWidthTotal);
-    bands.push({
-      facility: 'shoulder',
-      inner: outer - road.shoulderWidth,
-      outer,
-      position: 'outside',
-    });
-  }
-  bands.sort((a, b) => a.inner - b.inner);
-  return bands;
-}
-
-export function getRoadsideFacilityRange(
-  geom: RoadGeometry,
-  facility: 'sidewalk' | 'bike',
-): RoadsideFacilityRange {
-  const { road, length, trimFrom, trimTo } = geom;
-  const usableSpan = Math.max(0, length - trimFrom - trimTo);
-  const startOffset = facility === 'bike' ? road.bikeLaneStartOffsetM : road.sidewalkStartOffsetM;
-  const endOffset = facility === 'bike' ? road.bikeLaneEndOffsetM : road.sidewalkEndOffsetM;
-  const legacyLength = facility === 'bike' ? road.bikeLaneLengthM : road.sidewalkLengthM;
-  const start = Math.max(0, Math.min(usableSpan, startOffset ?? 0));
-  const end = Math.max(0, Math.min(usableSpan, endOffset ?? (
-    startOffset === undefined && endOffset === undefined && legacyLength !== undefined
-      ? Math.max(0, usableSpan - legacyLength)
-      : 0
-  )));
-  return { startD: trimFrom + start, endD: length - trimTo - end };
-}
-
-export function getSlipLaneShapePoints(geom: RoadGeometry): Vec2[] {
-  const { length, trimFrom, trimTo, road } = geom;
-  const endD = length - trimTo;
-  const slipLength = Math.max(8, Math.min(endD - trimFrom, road.slipLaneLengthM ?? 22));
-  const startD = Math.max(trimFrom, endD - slipLength);
-  const taper = Math.min(slipLength * 0.6, Math.max(4, slipLength * 0.25));
-  const width = Math.max(3.2, road.laneWidth ?? 3.5);
-  return [
-    { x: startD, z: 0 },
-    { x: endD, z: 0 },
-    { x: endD, z: width },
-    { x: Math.min(endD, startD + taper), z: width },
-  ];
-}
-
-export function getSlipLanePoints(geom: RoadGeometry): Vec2[] {
-  const points = geom.road.slipLanePoints;
-  return points && points.length >= 3 ? points : getSlipLaneShapePoints(geom);
-}
-
-export function getRoadLocalPointWorld(
-  geom: RoadGeometry,
-  point: Vec2,
-  side: 1 | -1,
-): Vec2 {
-  const sample = sampleRoadAt(geom, Math.max(0, Math.min(geom.length, point.x)));
-  const lateral = side * (getRoadOuterEdgeDistance(geom, side) + point.z);
-  return {
-    x: sample.x + sample.rx * lateral,
-    z: sample.z + sample.rz * lateral,
-  };
-}
-
-export function getTrafficIslandShapePoints(island: TrafficIsland): Vec2[] {
-  const halfLength = Math.max(1, island.length * 0.5);
-  const halfWidth = Math.max(0.5, island.width * 0.5);
-  if (island.shape === 'triangle') {
-    return [
-      { x: halfLength, z: 0 },
-      { x: 0, z: -halfWidth },
-      { x: -halfLength, z: -halfWidth * 0.65 },
-      { x: -halfLength, z: halfWidth * 0.65 },
-      { x: 0, z: halfWidth },
-    ];
-  }
-  if (island.shape === 'teardrop') {
-    return [
-      { x: halfLength, z: 0 },
-      { x: halfLength * 0.2, z: -halfWidth },
-      { x: -halfLength * 0.45, z: -halfWidth * 0.55 },
-      { x: -halfLength, z: 0 },
-      { x: -halfLength * 0.45, z: halfWidth * 0.55 },
-      { x: halfLength * 0.2, z: halfWidth },
-    ];
-  }
-  const count = island.shape === 'rect' ? 4 : 16;
-  return Array.from({ length: count }, (_, index) => {
-    const angle = (index / count) * Math.PI * 2;
-    return {
-      x: Math.cos(angle) * halfLength,
-      z: Math.sin(angle) * halfWidth,
-    };
-  });
-}
-
-export function getBusBayDetours(geom: RoadGeometry, assets: StreetAsset[]): BusBayDetour[] {
-  return assets
-    .filter((asset) => asset.type === 'bus_stop' && asset.mergedWithRoad && asset.roadId === geom.road.id)
-    .map((asset) => {
-      const info = distanceToRoad(geom, asset.x, asset.z);
-      const sample = sampleRoadAt(geom, info.along);
-      const lateral = (asset.x - sample.x) * sample.rx + (asset.z - sample.z) * sample.rz;
-      const points =
-        asset.points && asset.points.length >= 3
-          ? asset.points
-          : getBusBayShapePoints(asset.length ?? 14, asset.width ?? 3.3);
-      const worldPoints = points.map((point) => ({
-        x: asset.x + Math.cos(asset.rotation) * point.x - Math.sin(asset.rotation) * point.z,
-        z: asset.z + Math.sin(asset.rotation) * point.x + Math.cos(asset.rotation) * point.z,
-      }));
-      const pointStations = worldPoints.map((point) => distanceToRoad(geom, point.x, point.z).along);
-      const bayStart = Math.min(...pointStations);
-      const bayEnd = Math.max(...pointStations);
-      const taper = Math.min(6, Math.max(3, (bayEnd - bayStart) * 0.2));
-      const side: 1 | -1 = lateral >= 0 ? 1 : -1;
-      const farthestLateral = Math.max(
-        ...worldPoints.map(
-          (point) => side * ((point.x - sample.x) * sample.rx + (point.z - sample.z) * sample.rz),
-        ),
-      );
-      return {
-        side,
-        start: Math.max(geom.trimFrom, bayStart - taper),
-        bayStart,
-        bayEnd,
-        end: Math.min(geom.length - geom.trimTo, bayEnd + taper),
-        offset: Math.max(0, farthestLateral - getRoadOuterEdgeDistance(geom, side)) + 0.35,
-      };
-    })
-    .filter((detour) => detour.start < detour.end);
-}
-
-export function getBusBayDetourOffset(
-  detours: BusBayDetour[],
-  side: 1 | -1,
-  distance: number,
-): number {
-  let offset = 0;
-  for (const detour of detours) {
-    if (detour.side !== side) continue;
-    if (distance < detour.start || distance > detour.end) continue;
-    if (distance < detour.bayStart) {
-      const span = Math.max(0.01, detour.bayStart - detour.start);
-      offset += detour.offset * ((distance - detour.start) / span);
-    } else if (distance > detour.bayEnd) {
-      const span = Math.max(0.01, detour.end - detour.bayEnd);
-      offset += detour.offset * ((detour.end - distance) / span);
-    } else {
-      offset += detour.offset;
-    }
-  }
-  return offset;
 }
 
 export function getNodeClearance(node: IntersectionNode, network: TrafficNetwork): number {
@@ -354,15 +57,16 @@ export function getNodeClearance(node: IntersectionNode, network: TrafficNetwork
     const circLanes = node.roundaboutLanes ?? 2;
     return inner + circLanes * 3.8 + 4.5;
   }
+  const mapScale = Math.max(0.35, Math.min(3.0, network.mapBackground?.laneScaleFactor ?? 1.0));
   let maxHalf = 4.2;
   for (const r of network.roads) {
     if (r.fromNodeId === node.id || r.toNodeId === node.id) {
-      const mHalf = r.medianType === 'none' ? 0 : (r.medianWidth || 0.4) * 0.5;
+      const mHalf = r.medianType === 'none' ? 0 : (r.medianWidth || 0.4) * 0.5 * mapScale;
       const isOneWaySingle = r.lanesBackward === 0 || r.lanesForward === 0;
       const activeLanes = Math.max(r.lanesForward, r.lanesBackward);
       const w = isOneWaySingle
-        ? activeLanes * r.laneWidth * 0.5 + r.shoulderWidth
-        : activeLanes * r.laneWidth + mHalf + r.shoulderWidth;
+        ? activeLanes * r.laneWidth * mapScale * 0.5 + r.shoulderWidth * mapScale
+        : activeLanes * r.laneWidth * mapScale + mHalf + r.shoulderWidth * mapScale;
       if (w > maxHalf) maxHalf = w;
     }
   }
@@ -501,7 +205,24 @@ export function buildRoadGeometryMap(network: TrafficNetwork): Map<string, RoadG
   const map = new Map<string, RoadGeometry>();
   const sideSign = network.handedness === 'RHD' ? 1 : -1;
 
-  for (const road of network.roads) {
+  const mapScale = Math.max(0.35, Math.min(3.0, network.mapBackground?.laneScaleFactor ?? 1.0));
+
+  for (const rawRoad of network.roads) {
+    const road: RoadSegment =
+      Math.abs(mapScale - 1.0) < 0.001
+        ? rawRoad
+        : {
+            ...rawRoad,
+            laneWidth: rawRoad.laneWidth * mapScale,
+            shoulderWidth: (rawRoad.shoulderWidth ?? 0) * mapScale,
+            medianWidth: (rawRoad.medianWidth ?? 0) * mapScale,
+            laneConfigsForward: rawRoad.laneConfigsForward?.map((c) =>
+              c.width ? { ...c, width: c.width * mapScale } : c,
+            ),
+            laneConfigsBackward: rawRoad.laneConfigsBackward?.map((c) =>
+              c.width ? { ...c, width: c.width * mapScale } : c,
+            ),
+          };
     const fromNode = nodeMap.get(road.fromNodeId);
     const toNode = nodeMap.get(road.toNodeId);
     if (!fromNode || !toNode) continue;
@@ -540,16 +261,23 @@ export function buildRoadGeometryMap(network: TrafficNetwork): Map<string, RoadG
     const forwardWidth = road.lanesForward > 0 ? getRoadLaneLayout(road, 'forward').totalWidth : 0;
     const backwardWidth = road.lanesBackward > 0 ? getRoadLaneLayout(road, 'backward').totalWidth : 0;
     const isOneWaySingle = road.lanesForward === 0 || road.lanesBackward === 0;
-    const getSideRoadWidth = (side: 1 | -1) => {
-      const directionWidth = side === sideSign ? forwardWidth : backwardWidth;
-      const innerFacilities = getInnerRoadsideFacilityWidth(road, side);
-      const shoulderIsInner = road.shoulderPosition === 'median' && isMedianSide(road);
-      const outerShoulder = shoulderIsInner ? 0 : Math.max(0, road.shoulderWidth ?? 0);
-      return isOneWaySingle
-        ? Math.max(forwardWidth, backwardWidth) * 0.5 + outerShoulder
-        : medianHalf + innerFacilities + directionWidth + outerShoulder;
-    };
-    const halfWidthTotal = Math.max(getSideRoadWidth(-1), getSideRoadWidth(1));
+    const shSide = road.shoulderSide ?? 'both';
+    const shoulder = Math.max(0, road.shoulderWidth ?? 0);
+    const shoulderLeft = shSide === 'left' || shSide === 'both' ? shoulder : 0;
+    const shoulderRight = shSide === 'right' || shSide === 'both' ? shoulder : 0;
+    const medianShoulder =
+      !isOneWaySingle && road.medianType !== 'none'
+        ? Math.max(0, road.medianShoulderWidth ?? 0)
+        : 0;
+    const halfWidthTotal = isOneWaySingle
+      ? Math.max(forwardWidth, backwardWidth) * 0.5 + Math.max(shoulderLeft, shoulderRight)
+      : Math.max(forwardWidth, backwardWidth) + medianHalf + medianShoulder + Math.max(shoulderLeft, shoulderRight);
+    const leftHalfWidth = isOneWaySingle
+      ? Math.max(forwardWidth, backwardWidth) * 0.5 + shoulderLeft
+      : medianHalf + medianShoulder + (sideSign === -1 ? forwardWidth : backwardWidth) + shoulderLeft;
+    const rightHalfWidth = isOneWaySingle
+      ? Math.max(forwardWidth, backwardWidth) * 0.5 + shoulderRight
+      : medianHalf + medianShoulder + (sideSign === 1 ? forwardWidth : backwardWidth) + shoulderRight;
 
     map.set(road.id, {
       road,
@@ -570,8 +298,13 @@ export function buildRoadGeometryMap(network: TrafficNetwork): Map<string, RoadG
       trimTo,
       usableLength,
       medianHalf,
+      medianShoulder,
+      shoulderLeft,
+      shoulderRight,
       forwardWidth,
       backwardWidth,
+      leftHalfWidth,
+      rightHalfWidth,
       halfWidthTotal,
       sideSign,
       isCurved,
@@ -598,8 +331,7 @@ export function roadLaneLat(
     return sideSign * (direction === 'forward' ? 1 : -1) * (distFromInner - activeW * 0.5);
   }
   const dirSign = direction === 'forward' ? 1 : -1;
-  const side = (sideSign * dirSign) as 1 | -1;
-  return sideSign * dirSign * (medianHalf + getInnerRoadsideFacilityWidth(road, side) + distFromInner);
+  return sideSign * dirSign * (medianHalf + geom.medianShoulder + distFromInner);
 }
 
 /**
@@ -996,28 +728,33 @@ export function computeBellMouthContour(
     ux: number;
     uz: number;
     angle: number;
-    halfW: number;
+    halfWRight: number; // clockwise side of outgoing leg vector (na = (-uz, ux))
+    halfWLeft: number; // counter-clockwise side of outgoing leg vector (nb = (uz, -ux))
     maxReach: number;
   }
 
   const legs: Leg[] = [];
   for (const g of geoms) {
     if (g.fromNode.id === node.id) {
+      // Outgoing leg = from->to; road's +rx/+rz matches (-startUz, startUx) = clockwise side!
       legs.push({
         roadId: g.road.id,
         ux: g.startUx,
         uz: g.startUz,
         angle: Math.atan2(g.startUz, g.startUx),
-        halfW: g.halfWidthTotal + extraOffset,
+        halfWRight: g.rightHalfWidth + extraOffset,
+        halfWLeft: g.leftHalfWidth + extraOffset,
         maxReach: g.length * 0.48,
       });
     } else if (g.toNode.id === node.id) {
+      // Outgoing leg = to->from (reversed!); clockwise side is road's -rx/-rz (leftHalfWidth)!
       legs.push({
         roadId: g.road.id,
         ux: g.endUx,
         uz: g.endUz,
         angle: Math.atan2(g.endUz, g.endUx),
-        halfW: g.halfWidthTotal + extraOffset,
+        halfWRight: g.leftHalfWidth + extraOffset,
+        halfWLeft: g.rightHalfWidth + extraOffset,
         maxReach: g.length * 0.48,
       });
     }
@@ -1057,25 +794,25 @@ export function computeBellMouthContour(
     const nbX = b.uz;
     const nbZ = -b.ux;
 
-    // Edge anchor points at node plane
-    const paX = node.x + naX * a.halfW;
-    const paZ = node.z + naZ * a.halfW;
-    const pbX = node.x + nbX * b.halfW;
-    const pbZ = node.z + nbZ * b.halfW;
+    // Edge anchor points at node plane using EXACT per-side carriageway width
+    const paX = node.x + naX * a.halfWRight;
+    const paZ = node.z + naZ * a.halfWRight;
+    const pbX = node.x + nbX * b.halfWLeft;
+    const pbZ = node.z + nbZ * b.halfWLeft;
 
     legEnds.push({
       roadId: a.roadId,
-      left: { x: node.x - naX * a.halfW, z: node.z - naZ * a.halfW },
+      left: { x: node.x - naX * a.halfWLeft, z: node.z - naZ * a.halfWLeft },
       right: { x: paX, z: paZ },
       ux: a.ux,
       uz: a.uz,
-      halfWidth: a.halfW,
+      halfWidth: (a.halfWLeft + a.halfWRight) * 0.5,
     });
 
     // Near-collinear back edge (e.g., straight side of a T-junction): connect smoothly with zero bulge
     const cross = a.ux * b.uz - a.uz * b.ux;
     if (sweep > Math.PI * 0.91 && sweep < Math.PI * 1.09 || Math.abs(cross) < 0.08) {
-      const midDist = Math.max(a.halfW, b.halfW) * 0.15;
+      const midDist = Math.max(a.halfWRight, b.halfWLeft) * 0.15;
       const p1 = { x: paX + a.ux * midDist, z: paZ + a.uz * midDist };
       const p2 = { x: pbX + b.ux * midDist, z: pbZ + b.uz * midDist };
       points.push(p1, p2);
@@ -1188,16 +925,7 @@ export function getRoadOuterEdgeDistance(
   geom: RoadGeometry,
   side: 1 | -1,
 ): number {
-  const { road, medianHalf, forwardWidth, backwardWidth, sideSign, halfWidthTotal } = geom;
-  if (road.lanesForward === 0 || road.lanesBackward === 0) {
-    return halfWidthTotal;
-  }
-  const isForwardSide = side === sideSign;
-  const sideCarriageway = isForwardSide ? forwardWidth : backwardWidth;
-  const innerFacilities = getInnerRoadsideFacilityWidth(road, side);
-  const shoulderIsInner = road.shoulderPosition === 'median' && isMedianSide(road);
-  const outerShoulder = shoulderIsInner ? 0 : Math.max(0, road.shoulderWidth ?? 0);
-  return medianHalf + innerFacilities + sideCarriageway + outerShoulder;
+  return side === 1 ? geom.rightHalfWidth : geom.leftHalfWidth;
 }
 
 /**
@@ -1277,36 +1005,359 @@ export function snapBusStopToRoad(
   };
 }
 
+/**
+ * Returns the local-space polygon vertices for a bus stop bay.
+ * Uses custom `asset.points` when reshaped; otherwise generates the standard SADC tapered bay.
+ */
+export function getBusStopBayPoints(
+  asset: Pick<StreetAsset, 'length' | 'width' | 'taperInM' | 'taperOutM' | 'points'>,
+): Vec2[] {
+  if (asset.points && asset.points.length >= 3) {
+    return asset.points.map((p) => ({ x: p.x, z: p.z }));
+  }
+  const len = asset.length ?? 16;
+  const wid = asset.width ?? 3.4;
+  const tIn = Math.min(len * 0.42, Math.max(0, asset.taperInM ?? 4.5));
+  const tOut = Math.min(len * 0.42, Math.max(0, asset.taperOutM ?? 4.5));
+  const hl = len * 0.5;
+  const hw = wid * 0.5;
+  return [
+    { x: -hl, z: -hw },       // road-side entry
+    { x: hl, z: -hw },        // road-side exit
+    { x: hl - tOut, z: hw },  // verge-side exit taper corner
+    { x: -hl + tIn, z: hw },  // verge-side entry taper corner
+  ];
+}
+
+export function getPolygonBounds(pts: Vec2[]): {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  cx: number;
+  cz: number;
+} {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  if (!Number.isFinite(minX)) {
+    return { minX: -1, maxX: 1, minZ: -1, maxZ: 1, cx: 0, cz: 0 };
+  }
+  return {
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    cx: (minX + maxX) * 0.5,
+    cz: (minZ + maxZ) * 0.5,
+  };
+}
+
+export function insertPolygonVertexNearestEdge(
+  pts: Vec2[],
+  lx: number,
+  lz: number,
+): { points: Vec2[]; insertedIndex: number } {
+  const n = pts.length;
+  let bestIdx = n;
+  let bestDist = Infinity;
+  let bestPt: Vec2 = { x: Math.round(lx * 10) / 10, z: Math.round(lz * 10) / 10 };
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const vx = b.x - a.x;
+    const vz = b.z - a.z;
+    const len2 = vx * vx + vz * vz;
+    const t = len2 > 1e-4 ? Math.max(0.05, Math.min(0.95, ((lx - a.x) * vx + (lz - a.z) * vz) / len2)) : 0.5;
+    const px = a.x + t * vx;
+    const pz = a.z + t * vz;
+    const d = Math.hypot(lx - px, lz - pz);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i + 1;
+      bestPt = { x: Math.round(lx * 10) / 10, z: Math.round(lz * 10) / 10 };
+    }
+  }
+  const next = [...pts.map((p) => ({ ...p }))];
+  next.splice(bestIdx, 0, bestPt);
+  return { points: next, insertedIndex: bestIdx };
+}
+
+export interface RoadBusBaySpan {
+  assetId: string;
+  side: 1 | -1; // +1 = right of from->to tangent, -1 = left of from->to tangent
+  direction: 'forward' | 'backward';
+  dStart: number;
+  dFullStart: number;
+  dFullEnd: number;
+  dEnd: number;
+  extraWidth: number;
+  profile: { d: number; extra: number }[]; // sorted along-road outer envelope
+  asset: StreetAsset;
+}
+
+/**
+ * Projects all merged bus_stop assets connected to (or flush with) a road onto its centerline
+ * so curbs, shoulders, pavement, cycle lanes, sidewalks, and bus agents wrap around the exact bay shape.
+ */
+export function getRoadBusBaySpans(
+  geom: RoadGeometry,
+  assets: StreetAsset[] | undefined,
+): RoadBusBaySpan[] {
+  if (!assets || assets.length === 0) return [];
+  const spans: RoadBusBaySpan[] = [];
+  for (const a of assets) {
+    if (a.type !== 'bus_stop' || a.mergedWithRoad === false) continue;
+    const isLinked = a.roadId === geom.road.id;
+    const centerInfo = distanceToRoad(geom, a.x, a.z);
+    const centerSp = sampleRoadAt(geom, centerInfo.along);
+    const centerLat = (a.x - centerSp.x) * centerSp.rx + (a.z - centerSp.z) * centerSp.rz;
+    const side: 1 | -1 = centerLat >= 0 ? 1 : -1;
+    const outerEdge = getRoadOuterEdgeDistance(geom, side);
+    if (!isLinked) {
+      if (a.roadId) continue; // explicitly linked to another road
+      if (centerInfo.along < 0 || centerInfo.along > geom.length) continue;
+      if (Math.abs(Math.abs(centerLat) - outerEdge) > (a.width ?? 3.4) + 3.0) continue;
+    }
+
+    const localPts = getBusStopBayPoints(a);
+    const cos = Math.cos(a.rotation);
+    const sin = Math.sin(a.rotation);
+    const proj: { d: number; extra: number }[] = [];
+    for (const lp of localPts) {
+      const wx = a.x + lp.x * cos - lp.z * sin;
+      const wz = a.z + lp.x * sin + lp.z * cos;
+      const info = distanceToRoad(geom, wx, wz);
+      const sp = sampleRoadAt(geom, info.along);
+      const signedLat = (wx - sp.x) * sp.rx + (wz - sp.z) * sp.rz;
+      const outward = signedLat * side - outerEdge;
+      proj.push({
+        d: Math.max(0.2, Math.min(geom.length - 0.2, info.along)),
+        extra: Math.max(0, outward),
+      });
+    }
+    if (proj.length < 3) continue;
+
+    // Build sorted upper outer envelope profile along d
+    const dMin = Math.min(...proj.map((p) => p.d));
+    const dMax = Math.max(...proj.map((p) => p.d));
+    if (dMax - dMin < 2) continue;
+    const maxExtra = Math.max(...proj.map((p) => p.extra));
+    if (maxExtra < 0.25) continue;
+
+    const sampleCount = Math.max(12, Math.min(60, Math.ceil((dMax - dMin) * 1.2)));
+    const rawStations: number[] = [];
+    for (let i = 0; i <= sampleCount; i++) {
+      rawStations.push(dMin + ((dMax - dMin) * i) / sampleCount);
+    }
+    for (const p of proj) rawStations.push(p.d);
+    rawStations.sort((u, v) => u - v);
+    const stations: number[] = [];
+    for (const s of rawStations) {
+      if (stations.length === 0 || s - stations[stations.length - 1] > 0.05) {
+        stations.push(s);
+      }
+    }
+
+    const profile: { d: number; extra: number }[] = stations.map((d) => {
+      let best = 0;
+      for (let i = 0; i < proj.length; i++) {
+        const p0 = proj[i];
+        const p1 = proj[(i + 1) % proj.length];
+        const lo = Math.min(p0.d, p1.d);
+        const hi = Math.max(p0.d, p1.d);
+        if (d >= lo - 0.01 && d <= hi + 0.01) {
+          const span = Math.abs(p1.d - p0.d);
+          const t = span > 1e-4 ? Math.max(0, Math.min(1, (d - p0.d) / (p1.d - p0.d))) : 0.5;
+          const val = p0.extra + (p1.extra - p0.extra) * t;
+          if (val > best) best = val;
+        }
+      }
+      return { d, extra: best };
+    });
+    // Ensure clean flush connection at both ends
+    profile[0] = { d: dMin, extra: 0 };
+    profile[profile.length - 1] = { d: dMax, extra: 0 };
+
+    // Estimate full-width plateau bounds for bus dwell & taper interpolation
+    const fullThresh = maxExtra * 0.85;
+    let dFullStart = dMin;
+    let dFullEnd = dMax;
+    for (const p of profile) {
+      if (p.extra >= fullThresh) { dFullStart = p.d; break; }
+    }
+    for (let i = profile.length - 1; i >= 0; i--) {
+      if (profile[i].extra >= fullThresh) { dFullEnd = profile[i].d; break; }
+    }
+    if (dFullEnd < dFullStart) {
+      const mid = (dMin + dMax) * 0.5;
+      dFullStart = mid;
+      dFullEnd = mid;
+    }
+
+    // Determine traffic direction on this side (handles both LHD & RHD via geom.sideSign)
+    let direction: 'forward' | 'backward' = side === geom.sideSign ? 'forward' : 'backward';
+    if (geom.road.lanesForward > 0 && geom.road.lanesBackward === 0) direction = 'forward';
+    if (geom.road.lanesBackward > 0 && geom.road.lanesForward === 0) direction = 'backward';
+
+    spans.push({
+      assetId: a.id,
+      side,
+      direction,
+      dStart: dMin,
+      dFullStart,
+      dFullEnd,
+      dEnd: dMax,
+      extraWidth: maxExtra,
+      profile,
+      asset: a,
+    });
+  }
+  return spans;
+}
+
+/**
+ * Evaluates the outward pavement bulge (meters past normal road outer edge) at station `d` on `side`.
+ */
+export function getBusBayExtraAt(
+  spans: RoadBusBaySpan[],
+  side: 1 | -1,
+  d: number,
+): number {
+  let maxExtra = 0;
+  for (const sp of spans) {
+    if (sp.side !== side || d <= sp.dStart || d >= sp.dEnd) continue;
+    const prof = sp.profile;
+    for (let i = 0; i < prof.length - 1; i++) {
+      const a = prof[i];
+      const b = prof[i + 1];
+      if (d >= a.d && d <= b.d) {
+        const len = b.d - a.d;
+        const t = len > 1e-4 ? (d - a.d) / len : 0;
+        const val = a.extra + (b.extra - a.extra) * t;
+        if (val > maxExtra) maxExtra = val;
+        break;
+      }
+    }
+  }
+  return maxExtra;
+}
+
+/**
+ * Builds road slice samples including exact bus-bay taper vertex stations so curves/bulges render razor sharp.
+ */
+export function getRoadSliceSamplesWithBays(
+  geom: RoadGeometry,
+  startD: number,
+  endD: number,
+  baseStep: number,
+  spans: RoadBusBaySpan[],
+): RoadSample[] {
+  if (spans.length === 0) return getRoadSliceSamples(geom, startD, endD, baseStep);
+  const ds: number[] = [];
+  const a = Math.max(0, startD);
+  const b = Math.min(geom.length, endD);
+  if (b <= a) return [];
+  for (let d = a; d < b; d += baseStep) ds.push(d);
+  ds.push(b);
+  for (const sp of spans) {
+    for (const p of sp.profile) {
+      if (p.d >= a && p.d <= b) ds.push(p.d);
+    }
+  }
+  ds.sort((u, v) => u - v);
+  const unique: number[] = [];
+  for (const d of ds) {
+    if (unique.length === 0 || d - unique[unique.length - 1] > 0.08) unique.push(d);
+  }
+  return unique.map((d) => sampleRoadAt(geom, d));
+}
+
 export interface LaneConnector {
   id: string;
   nodeId: string;
   fromRoadId: string;
   fromDir: 'forward' | 'backward';
   fromLane: number;
+  origFromLane: number;
   toRoadId: string;
   toDir: 'forward' | 'backward';
   toLane: number;
+  origToLane: number;
   turn: TurnMovement;
+  extendFromM: number;
+  extendToM: number;
+  splicePoints: Vec2[];
+  disabled: boolean;
+  deleted: boolean;
   p0: Vec2;
   p1: Vec2;
   p2: Vec2;
   p3: Vec2;
+  sInBase: number;
+  sOutBase: number;
+}
+
+/**
+ * Evaluates a connector's polyline points (honoring user splice points if present, else smooth cubic Bezier).
+ */
+export function sampleConnectorPoints(c: LaneConnector, steps = 18): Vec2[] {
+  if (c.splicePoints && c.splicePoints.length > 0) {
+    const raw = [c.p0, ...c.splicePoints, c.p3];
+    const pts: Vec2[] = [raw[0]];
+    for (let i = 0; i < raw.length - 1; i++) {
+      const a = raw[i];
+      const b = raw[i + 1];
+      const segs = Math.max(4, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 2.2));
+      for (let k = 1; k <= segs; k++) {
+        const t = k / segs;
+        pts.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+      }
+    }
+    return pts;
+  }
+  const pts: Vec2[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    pts.push({
+      x: mt * mt * mt * c.p0.x + 3 * mt * mt * t * c.p1.x + 3 * mt * t * t * c.p2.x + t * t * t * c.p3.x,
+      z: mt * mt * mt * c.p0.z + 3 * mt * mt * t * c.p1.z + 3 * mt * t * t * c.p2.z + t * t * t * c.p3.z,
+    });
+  }
+  return pts;
 }
 
 /**
  * Computes exact lane-to-lane cubic Bezier connectors for an intersection or 2-road join node.
  * Start points snap directly to inbound stopline centers (accounting for stopLineOffset),
  * and end points snap directly to outbound lane mouths using exact road geometry & lane widths.
+ * Optional `overrides` lets users extend, reassign lanes, splice, disable, or delete individual connectors.
  */
 export function computeNodeConnectors(
   node: IntersectionNode,
   geoms: Map<string, RoadGeometry>,
   handedness: DriveHandedness,
+  overrides?: ConnectorOverride[],
 ): LaneConnector[] {
   const legs = Array.from(geoms.values()).filter(
     (g) => g.fromNode.id === node.id || g.toNode.id === node.id,
   );
   if (legs.length < 2) return [];
+
+  const ovMap = new Map<string, ConnectorOverride>();
+  if (overrides) {
+    for (const ov of overrides) {
+      if (ov.nodeId === node.id) ovMap.set(ov.id, ov);
+    }
+  }
 
   const isTwoLegJoin = legs.length === 2;
   const connectors: LaneConnector[] = [];
@@ -1322,10 +1373,10 @@ export function computeNodeConnectors(
       0,
       isTo ? (inG.road.stopLineOffsetTo ?? 0) : (inG.road.stopLineOffsetFrom ?? 0),
     );
-    const sIn = Math.max(0, actualInUsable - Math.min(actualInUsable - 0.1, isTwoLegJoin ? 0 : 0.35 + stopSetback));
+    const sInBase = Math.max(0, actualInUsable - Math.min(actualInUsable - 0.1, isTwoLegJoin ? 0 : 0.35 + stopSetback));
     const inSampleEnd = sampleRoadAt(
       inG,
-      inDir === 'forward' ? inG.trimFrom + sIn : inG.length - inG.trimTo - sIn,
+      inDir === 'forward' ? inG.trimFrom + sInBase : inG.length - inG.trimTo - sInBase,
     );
     const inHeading = inDir === 'forward' ? inSampleEnd.heading : inSampleEnd.heading + Math.PI;
 
@@ -1352,7 +1403,6 @@ export function computeNodeConnectors(
     if (outLegs.length === 0) continue;
 
     for (let inL = 0; inL < inLanes; inL++) {
-      const startPos = roadLaneToWorld(inG, inDir, inL, sIn);
       const allowed = getLaneAllowedMovements(inG.road, inDir, inL, handedness);
       const matchingOut = isTwoLegJoin
         ? outLegs
@@ -1360,8 +1410,21 @@ export function computeNodeConnectors(
       const targets = matchingOut.length > 0 ? matchingOut : outLegs;
 
       for (const out of targets) {
-        const outL = Math.min(out.lanes - 1, inL);
-        const endPos = roadLaneToWorld(out.geom, out.dir, outL, 0);
+        const defaultOutL = Math.min(out.lanes - 1, inL);
+        const id = `${node.id}:${inG.road.id}:${inDir}:${inL}->${out.geom.road.id}:${out.dir}:${defaultOutL}`;
+        const ov = ovMap.get(id);
+
+        const effFromLane = ov ? Math.max(0, Math.min(inLanes - 1, ov.fromLane)) : inL;
+        const effToLane = ov ? Math.max(0, Math.min(out.lanes - 1, ov.toLane)) : defaultOutL;
+        const extendFromM = ov?.extendFromM ?? 0;
+        const extendToM = ov?.extendToM ?? 0;
+        const actualOutUsable = Math.max(0.5, out.geom.length - out.geom.trimFrom - out.geom.trimTo);
+
+        const sIn = Math.max(0.2, Math.min(actualInUsable, sInBase - extendFromM));
+        const sOut = Math.max(0, Math.min(actualOutUsable - 0.2, extendToM));
+
+        const startPos = roadLaneToWorld(inG, inDir, effFromLane, sIn);
+        const endPos = roadLaneToWorld(out.geom, out.dir, effToLane, sOut);
         const p0 = { x: startPos.x, z: startPos.z };
         const p3 = { x: endPos.x, z: endPos.z };
 
@@ -1389,31 +1452,29 @@ export function computeNodeConnectors(
           p2 = { x: p3.x - Math.cos(endPos.heading) * pull, z: p3.z - Math.sin(endPos.heading) * pull };
         }
 
-        const cid = `${node.id}:${inG.road.id}:${inDir}:${inL}->${out.geom.road.id}:${out.dir}:${outL}`;
-        const ov = node.connectorOverrides?.[cid];
-        const finalP0 = ov?.p0 ?? p0;
-        const finalP3 = ov?.p3 ?? p3;
-        let finalP1 = p1;
-        let finalP2 = p2;
-        if (ov?.mid) {
-          finalP1 = { x: ov.mid.x - (finalP3.x - finalP0.x) * 0.18, z: ov.mid.z - (finalP3.z - finalP0.z) * 0.18 };
-          finalP2 = { x: ov.mid.x + (finalP3.x - finalP0.x) * 0.18, z: ov.mid.z + (finalP3.z - finalP0.z) * 0.18 };
-        }
-
         connectors.push({
-          id: cid,
+          id,
           nodeId: node.id,
           fromRoadId: inG.road.id,
           fromDir: inDir,
-          fromLane: inL,
+          fromLane: effFromLane,
+          origFromLane: inL,
           toRoadId: out.geom.road.id,
           toDir: out.dir,
-          toLane: outL,
+          toLane: effToLane,
+          origToLane: defaultOutL,
           turn: out.turn,
-          p0: finalP0,
-          p1: finalP1,
-          p2: finalP2,
-          p3: finalP3,
+          extendFromM,
+          extendToM,
+          splicePoints: ov?.splicePoints ? ov.splicePoints.map((pt) => ({ x: pt.x, z: pt.z })) : [],
+          disabled: Boolean(ov?.disabled),
+          deleted: Boolean(ov?.deleted),
+          p0,
+          p1,
+          p2,
+          p3,
+          sInBase,
+          sOutBase: 0,
         });
       }
     }
@@ -1421,6 +1482,120 @@ export function computeNodeConnectors(
 
   return connectors;
 }
+
+/**
+ * Evaluates a road median's half-width on `side` (-1 = left, +1 = right) at normalized position `t` in [0, 1],
+ * supporting independent user-shaped taper profiles (`road.medianProfile`).
+ */
+export function getMedianHalfAtT(
+  geom: RoadGeometry,
+  t: number,
+  side: 1 | -1,
+): number {
+  const base = geom.medianHalf;
+  const prof = geom.road.medianProfile;
+  if (!prof || prof.length === 0) return base;
+  const sorted = [...prof].sort((a, b) => a.t - b.t);
+  const ct = Math.max(0, Math.min(1, t));
+  const pick = (p: { leftHalf: number; rightHalf: number }) => (side === -1 ? p.leftHalf : p.rightHalf);
+  if (ct <= sorted[0].t) return Math.max(0.05, pick(sorted[0]));
+  if (ct >= sorted[sorted.length - 1].t) return Math.max(0.05, pick(sorted[sorted.length - 1]));
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (ct >= a.t && ct <= b.t) {
+      const span = b.t - a.t;
+      const u = span > 1e-4 ? (ct - a.t) / span : 0;
+      // Smoothstep S-curve interpolation for natural median tapers
+      const s = u * u * (3 - 2 * u);
+      return Math.max(0.05, pick(a) + (pick(b) - pick(a)) * s);
+    }
+  }
+  return base;
+}
+
+/**
+ * Builds longitudinal stations for a median including profile control points so tapers stay smooth & sharp.
+ */
+export function getMedianProfileSamples(
+  geom: RoadGeometry,
+  startD: number,
+  endD: number,
+  baseStep: number,
+): RoadSample[] {
+  const prof = geom.road.medianProfile;
+  if (!prof || prof.length === 0) {
+    return getRoadSliceSamples(geom, startD, endD, geom.isCurved ? baseStep : 50);
+  }
+  const span = Math.max(0.5, endD - startD);
+  const step = Math.min(baseStep, Math.max(1.2, span / 24));
+  const ds: number[] = [];
+  for (let d = startD; d < endD; d += step) ds.push(d);
+  ds.push(endD);
+  for (const p of prof) {
+    const dp = startD + Math.max(0, Math.min(1, p.t)) * span;
+    if (dp >= startD && dp <= endD) ds.push(dp);
+  }
+  ds.sort((a, b) => a - b);
+  const unique: number[] = [];
+  for (const d of ds) {
+    if (unique.length === 0 || d - unique[unique.length - 1] > 0.08) unique.push(d);
+  }
+  return unique.map((d) => sampleRoadAt(geom, d));
+}
+
+/**
+ * Returns local-space polygon vertices for any TrafficIsland (honoring user-edited `island.points`).
+ * Defaults produce smooth curved triangles, teardrops, pills, or rectangles.
+ */
+export function getIslandPolygonPoints(island: {
+  length: number;
+  width: number;
+  cornerRadius?: number;
+  shape?: 'pill' | 'teardrop' | 'triangle' | 'rect';
+  points?: { x: number; z: number }[];
+}): { x: number; z: number }[] {
+  if (island.points && island.points.length >= 3) {
+    return island.points.map((p) => ({ x: p.x, z: p.z }));
+  }
+  const hl = Math.max(0.8, island.length * 0.5);
+  const hw = Math.max(0.5, island.width * 0.5);
+  if (island.shape === 'triangle') {
+    // Curved triangular corner/slip-lane island with rounded apex & flared base
+    return [
+      { x: Math.round(hl * 10) / 10, z: 0 },
+      { x: Math.round(hl * 0.35 * 10) / 10, z: Math.round(-hw * 0.62 * 10) / 10 },
+      { x: Math.round(-hl * 0.72 * 10) / 10, z: Math.round(-hw * 0.96 * 10) / 10 },
+      { x: Math.round(-hl * 10) / 10, z: Math.round(-hw * 0.45 * 10) / 10 },
+      { x: Math.round(-hl * 10) / 10, z: Math.round(hw * 0.45 * 10) / 10 },
+      { x: Math.round(-hl * 0.72 * 10) / 10, z: Math.round(hw * 0.96 * 10) / 10 },
+      { x: Math.round(hl * 0.35 * 10) / 10, z: Math.round(hw * 0.62 * 10) / 10 },
+    ];
+  }
+  if (island.shape === 'teardrop') {
+    return [
+      { x: Math.round(hl * 10) / 10, z: 0 },
+      { x: Math.round(hl * 0.35 * 10) / 10, z: Math.round(-hw * 0.85 * 10) / 10 },
+      { x: Math.round(-hl * 0.35 * 10) / 10, z: Math.round(-hw * 0.55 * 10) / 10 },
+      { x: Math.round(-hl * 10) / 10, z: 0 },
+      { x: Math.round(-hl * 0.35 * 10) / 10, z: Math.round(hw * 0.55 * 10) / 10 },
+      { x: Math.round(hl * 0.35 * 10) / 10, z: Math.round(hw * 0.85 * 10) / 10 },
+    ];
+  }
+  const r = Math.min(hl, hw, Math.max(0.2, island.cornerRadius ?? (island.shape === 'rect' ? 0.3 : Math.min(hl, hw) * 0.85)));
+  const k = Math.min(r * 0.6, hl * 0.35, hw * 0.35);
+  return [
+    { x: Math.round((-hl + k) * 10) / 10, z: Math.round(-hw * 10) / 10 },
+    { x: Math.round((hl - k) * 10) / 10, z: Math.round(-hw * 10) / 10 },
+    { x: Math.round(hl * 10) / 10, z: Math.round((-hw + k) * 10) / 10 },
+    { x: Math.round(hl * 10) / 10, z: Math.round((hw - k) * 10) / 10 },
+    { x: Math.round((hl - k) * 10) / 10, z: Math.round(hw * 10) / 10 },
+    { x: Math.round((-hl + k) * 10) / 10, z: Math.round(hw * 10) / 10 },
+    { x: Math.round(-hl * 10) / 10, z: Math.round((hw - k) * 10) / 10 },
+    { x: Math.round(-hl * 10) / 10, z: Math.round((-hw + k) * 10) / 10 },
+  ];
+}
+
 
 
 

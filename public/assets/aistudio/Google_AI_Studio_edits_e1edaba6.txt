@@ -1,0 +1,150 @@
+- Do not name the output reports as SIDRA Output. Just Name them as Site Output Reports, These Intersection Reports should include;
+o Sight Reports - Downloadable in PDF
+* As in SIDRA
+* Movement Summary – showing each movement demand flows, Arrival flows, Degree of Saturation Average Delay, Level of Service.
+* Lane Summary – showing each lane demand flows, Arrival flows, Capacity, Degree of Saturation, Lane Utilisation, Average Delay, Level of Service
+* Pedestrian Analysis
+* Phasing Summary
+* Timing Analysis
+* Movement timing
+* Saturation flows
+* Critical movements
+o Sight Displays – Graphical displays downloadable in PDF
+* As in SIDRA
+* Lane LOS Displays
+* Lane Flows
+* Movement Displays
+* Lane utilisation
+* Movement flows
+* Demand and Arrival Flows
+- App should open in blank mode with the following
+o Open Project
+o New Project
+* Here we start to build new roads and other objects. I should  be able to delete newly created road or other object
+* Add a right click option on roads/lanes like “add splice point”, delete road, make one way, change texture, add curb to the left or to the right or both etc
+o Save Project
+o Save Project As
+- Show traffic signal lights (Green, green, Yellow, Red) on the stoplines in 2D. Do not show as a circle over the stopline
+- Left click and hold to move object
+- Build roads first, then add volumes later
+- Line between lanes is white for SADC
+- Size lanes by background map
+- Add google map (satellite view, traffic view) as background map, additional to already added ones
+- Option to change lane/road to one way
+- Remove the grid on the background map
+- Control + click to select multiple objects to delete, move, etc
+- Zoom map out to globe and be able to select any location on the map to overlay my roads
+- Zoom in/out using mouse wheel
+- Right click to end road creating
+- Seamlessly join two roads.
+- Use connectors at intersections and where two roads are joined
+- Undo should undo last action. In this version undo does not do anything
+- Complete “Net” to “Network” 
+- Build a bridge or interchange at a specified location
+- Be able to select any component of the network and show and edit its attributes/properties
+- Variable arrow combinations are part of lanes/roads attributes
+- Pallets on the left
+- Attributes/Properties open on the Right
+- In a traffic microsimulation, existing vehicles on a road when peak-hour demand starts are residual/background traffic, so you need to handle them with a warm-up phase, Analysis Phase (Peak Window), and Cool-down Phase (Post-Peak Clearance) so your peak-hour counts aren't distorted. 
+o Warm-up Phase (Pre-Peak Seeding): Run for 15 to 30 minutes (e.g., t = -900s to t = 0s) using shoulder-hour or baseline off-peak flow rates (typically 60%–75% of peak volume) so links, signal cycles, and initial queues reach steady state before the peak begins.
+o Analysis Phase (Peak Window): Run the target 60 minutes (t = 0s to t = 3600s) broken into four 15-minute demand slices (adjusted by your Peak Hour Factor) so arriving surges naturally stack onto existing background queues.
+o Cool-down Phase (Post-Peak Clearance): Run an extra 10 to 15 minutes (t = 3600s to t = 4500s) at reduced demand so vehicles that entered near the end of the peak can complete their routes and register accurate total travel times.
+
+- Create Pallets of Edit/Input Tools
+
+o Road Pallet 
+* Add Road (add by selecting “Add Road”, left click the beginning and left click the end on the drawing canvas)
+* Add side walk to the right or to the left – as an option on right clicking the road, make it editable to change length by inserting length in meters or by dragging.
+* Add cycle lane to the right or to the left – as an option on right clicking the road, make it editable to change length by inserting length in meters or by dragging.
+* Add Island between through movements and right/ft turn, depending on LHD or RHD
+* Add Median (to the left or to the right)
+* Be able to edit connectors at intersections, and hide them when running the model.
+* Add capacity of the road
+o Intersection Pallet	
+* Mostly from SIDRA
+* Add Intersection
+* Add Stopline - Right click on stopline to create traffic signal, stop, yield and assign signal phases, be able to move the stopline. moving the stopline moves the traffic lights too. Option to add pedestrian cycles.
+* Each intersection has a Site Name, Site ID, Site Title
+* Add Leg geometry
+* Add leg movement definitions (in arrows ie W, E, S, N)
+* Each movement has an ID
+* Lane configuration (Full length, short, short with parking)
+* Lane Type (Normal, slip/Bypass w Low Angles, slip/Bypass w High Angles)
+* Lane Length
+* Lane ID
+* Basic Lane Saturation Flow
+* Option (tick box) Exclude slip/Bypass lane from Signal analysis
+* If parameter is not manually given, program uses default
+* Pedestrian Movements at intersection (None, full, staged (Stage 1, Stage 2) crossing)
+* Pedestrian movement data (movement ID, Crossing Distance, Conflict Zone length, opposing pedestrian factor, Practical Degree of Saturation, Saturation flow rate (default is 12000 ped/h), walking speed default is 1.3 m/sec, approach travel distance, downstream distance, queue space default is 1 meter.
+* Pedestrian traffic signal timing data
+* Leg Traffic volumes (unit time for volumes default is 60 minutes, peak flow (analysis) period default is 30 minutes
+* Input Gap Acceptance Data
+* Input vehicle movement data (approach speed, exit speed etc)
+* Traffic Signal Phasing and Timing (Signal analysis method, Phasing methos, eg Four-Phase Split Phasing, Two Phase, etc)
+o Auxiliary Pallet
+* Add Bus Stop – be able to resize bus stop’s length, width, and merge with road. 
+* Add road signage, stop signs, yield signs, hospital signs, school signs, pedestrian crossing signs, etc. all SADC standard
+* Add road side parking bays
+* Add bus stop shelter
+* Add bus stop sign (SADC standards)
+* Show people waiting at bus stop, show people get off bus, and show those waiting to get on the bus.
+* Add wheelchair ramps
+o Miscellaneous Pallet
+* All with 3d versions
+* Add Billboards
+* Add Buildings
+* Add Landscaping
+*  Add trees
+* Add grass
+* Ass birds flying 
+* Add people on side walks
+* Add People crossing roads at road crossings (as part of analysis)
+- Demand Pallet
+o Add Traffic Volumes with varying traffic classification. Eg, box for Cars, Heavy, Buses, Motorcycles, Combis, Tractors, etc
+o Add Volumes at beginning of route and at turning movements. If I add vehicles at the beginning of road A, at the next intersection I should show how many (in volume) are turning left, how many go through and how many turn right. 
+
+Be able to modify shape and size of grass patch
+For buildings include Residential small, Residential medium, residential big houses. Small to large warehouse, small to large shop/store, supermarket, school, hospital, clinic, filling station etc. All these may be modified for size and shape using the mouse, including bill boards. I should be able to put anything I want on a billboard, including images.
+Build fences around components, 
+Zoom map out to globe scale so that you can see the whole network. Zoom to project
+Close project (auto save and close)
+Show the road edit icon as a road, show Intersection edit icon as an intersection
+Be able to drag any component I build on the canvas to reposition, including road name and other auto built components.
+Do not build road with median. Build a simple, one lane road, direction is from where I start the road to where I finish it. This one lane road can then be modified to be a two-way road, with as many lanes per direction as I wish. I will add resizable medians, sidewalks and cycle lanes as I progress and as needed.
+Be able to get a cross section of any location of the road network.
+Slip lanes snap to the outer 
+edge of the existing road
+set priorities at intersections (for yield and stop controls)
+Auto create a modifiable island when I add a slip lane.
+The road I drew does not toggle to 3d
+Automatically delete intersections with delete of intersecting road(s)
+When building a road, each click creates a splicing point, Right click end adding of the road.
+
+Change icon image for my application
+
+Produce complete updated scripts for any file that needs modification. I will update the files.
+
+Break sidewalks and bicycle lanes to add bus stops, to connect roads. Etc. Im still not happy with the resize action. I want to have a lot of control in resizing. Eg a bus stop. I want it to taper from the main road at its beginning and taper back into the road at its end. When I resize it, each side should resize independently, not from the center. 
+Road markings should be yellow on the sides and white in the middle (the lane divider). I should also be able to change the lines (lane divider accordingly, to solid line, broken line, double solid line, double solid lines with a broken line in the middle. SADC standards.
+I still cant drag roads when bulding them. I dont want to just drag the ends, I ant to drag the whole road also.
+To avoid automatic intersection build when bulding a road across another, hold down control. 
+One lane should not have a divider line
+Automatically connect the bus stop to the relevant road
+2 or more lanes in one direction and in a single carriageway should only be divided by white lines. Yellow lines are for road edges
+Carriage dividers should be selected as road 
+Include option to create a resizable shoulder
+Lane scale vs map not working
+Option to add cycle lane, shoulder, sidewalk between the road and the median/island
+Be able to offset sidewalk, cycle and cycle lane from edges of the road
+Be able to decide if the sidewalk comes before the cycle lane or vice versa.
+3d view does not show the road network I build. I think it still want to show the example network
+When I add a forward lane, another thing is added to the reverse side. I dont want that. Only add to that specific side
+Sidewalk should continue around the slip lane
+Be able to resize the length of the sidewalk. Sometimes a paved sidewalk ends, so I should be able to resize sidewalk so that in case of an ending sidewalk pavement I can just drag the end of the side walk to where I want it. Same with cycle lanes.
+Islands and slip lanes should be bult like in SIDRA
+Multiple lanes should be labelled as lane 1, lane 2 etc from the curb out to the edge of the roads, for both the approach (forward) lanes and the exit (reverse) lanes.
+A full automatic 3 leg intersection should be built where a road starts from an existing one
+Be able to adjust slip lanes as I wish
+
+
