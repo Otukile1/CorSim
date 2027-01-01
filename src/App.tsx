@@ -532,20 +532,36 @@ export default function App() {
             (r.fromNodeId === toNodeId && r.toNodeId === fromNodeId),
         );
         if (exists) return prev;
-        const fromNode = prev.nodes.find((n) => n.id === fromNodeId);
+                const fromNode = prev.nodes.find((n) => n.id === fromNodeId);
         const toNode = prev.nodes.find((n) => n.id === toNodeId);
+        const geoms = buildRoadGeometryMap(prev);
+        let parentRoad: RoadSegment | undefined;
+        for (const nd of [fromNode, toNode]) {
+          if (!nd || parentRoad) continue;
+          for (const g of geoms.values()) {
+            const info = distanceToRoad(g, nd.x, nd.z);
+            if (info.along > 2 && info.along < g.length - 2 && Math.abs(info.dist - g.halfWidthTotal) < 3.5) {
+              parentRoad = g.road;
+              break;
+            }
+          }
+        }
+        const isSlipConnection = Boolean(parentRoad && skipAutoIntersect);
         const newRoadId = `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
         const newRoad: RoadSegment = {
           id: newRoadId,
-          name: customName?.trim() || `New Rd ${prev.roads.length + 1}`,
+          name: customName?.trim() || (isSlipConnection ? `Slip Lane ${prev.roads.length + 1}` : `New Rd ${prev.roads.length + 1}`),
+          isRamp: isSlipConnection,
           fromNodeId,
           toNodeId,
           lanesForward: 1,
           lanesBackward: 0,
           oneWay: 'forward',
-          laneWidth: 3.5,
-          speedLimitKmh: 50,
-          shoulderWidth: 0.6,
+          laneWidth: parentRoad?.laneWidth ?? 3.5,
+          speedLimitKmh: parentRoad?.speedLimitKmh ?? 50,
+          surfaceTexture: parentRoad?.surfaceTexture ?? 'tarmac',
+          shoulderWidth: 0,
+
           medianType: 'none',
           medianWidth: 0,
           sidewalksEnabled: false,
@@ -556,8 +572,8 @@ export default function App() {
           volumeBackward: 0,
           turnSplitForward: { left: 20, through: 60, right: 20 },
           turnSplitBackward: { left: 20, through: 60, right: 20 },
-          hasCrosswalkFrom: Boolean(fromNode && fromNode.controlType !== 'external' && fromNode.controlType !== 'roundabout'),
-          hasCrosswalkTo: Boolean(toNode && toNode.controlType !== 'external' && toNode.controlType !== 'roundabout'),
+          hasCrosswalkFrom: false,
+          hasCrosswalkTo: false,
           hasSplitterFrom: false,
           hasSplitterTo: false,
           leftTurnPocketFrom: false,
@@ -569,13 +585,11 @@ export default function App() {
           if (n.id !== fromNodeId && n.id !== toNodeId) return n;
           const legCount = prev.roads.filter((r) => r.fromNodeId === n.id || r.toNodeId === n.id).length + 1;
           if (n.controlType === 'external' && legCount >= 3) {
-            return { ...n, controlType: 'yield' as const, showConnectors: true, cornerStyle: 'bell_mouth' as const, tactileCurbs: true };
-          }
-          if (n.legPriorities && !(newRoadId in n.legPriorities) && Object.values(n.legPriorities).includes('major')) {
-            return { ...n, legPriorities: { ...n.legPriorities, [newRoadId]: 'yield' as const } };
+            return { ...n, showConnectors: true, cornerStyle: 'bell_mouth' as const, tactileCurbs: false };
           }
           return n;
         });
+
         const nextNet: TrafficNetwork = { ...prev, nodes: nextNodes, roads: [...prev.roads, newRoad] };
         if (!skipAutoIntersect && prev.autoIntersect !== false) {
           return detectAndSplitCrossings(nextNet).network;
@@ -1491,12 +1505,16 @@ export default function App() {
               e.target.value = '';
             }}
           />
-          <div className="flex items-center gap-0.5 border-l border-slate-200 pl-2">
+                    <div className="flex items-center gap-1 border-l border-slate-200 pl-2">
             <button
               onClick={handleUndo}
               disabled={undoStack.length === 0}
               title="Undo (Ctrl+Z)"
-              className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-35"
+              className={`flex h-7 w-7 items-center justify-center rounded border transition-colors ${
+                undoStack.length > 0
+                  ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+              }`}
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -1504,11 +1522,16 @@ export default function App() {
               onClick={handleRedo}
               disabled={redoStack.length === 0}
               title="Redo (Ctrl+Y)"
-              className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-35"
+              className={`flex h-7 w-7 items-center justify-center rounded border transition-colors ${
+                redoStack.length > 0
+                  ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+              }`}
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
           </div>
+
           <button
             onClick={() => setGlobePickerOpen(true)}
             title="Pick World Location / Satellite Map"
