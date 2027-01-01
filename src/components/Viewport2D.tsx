@@ -322,13 +322,14 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     setRoadDraftSplicePoints([]);
   }, [networkVersion, simRef]);
 
-  // Clear draft when changing away from road tool
+    // Clear draft when changing away from road or ramp tool
   useEffect(() => {
-    if (activeTool !== 'road') {
+    if (activeTool !== 'road' && activeTool !== 'ramp') {
       setRoadDraftFromId(null);
       setRoadDraftSplicePoints([]);
     }
   }, [activeTool]);
+
 
   // Store latest options in ref so animation loop reads smoothly without recreating
   const optsRef = useRef({
@@ -1062,9 +1063,9 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     const w = screenToWorld(e.clientX, e.clientY);
     if (e.button !== 2) setCtxMenu(null);
 
-    // Right-click: finish road creation with accumulated splice points, delete splice handle, or open context menu
+        // Right-click: finish road/ramp creation with accumulated splice points, delete splice handle, or open context menu
     if (e.button === 2) {
-      if (activeTool === 'road' && roadDraftFromId) {
+      if ((activeTool === 'road' || activeTool === 'ramp') && roadDraftFromId) {
         const pts = [...roadDraftSplicePoints];
         let endPt = { x: Math.round(w.x * 2) / 2, z: Math.round(w.z * 2) / 2 };
         let midPts = pts;
@@ -1074,7 +1075,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           midPts = pts.slice(0, -1);
         }
         const hitNode = findHit(w.x, w.z);
-        const skipAuto = e.ctrlKey || e.metaKey;
+        const skipAuto = activeTool === 'ramp' || e.ctrlKey || e.metaKey;
         if (hitNode?.kind === 'node' && hitNode.id !== roadDraftFromId) {
           onConnectRoad(roadDraftFromId, hitNode.id, newRoadName, pts, skipAuto);
         } else if ((hitNode?.kind === 'road' || hitNode?.kind === 'median') && !skipAuto && onSplitRoadAtPoint) {
@@ -1092,6 +1093,7 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         setCtxMenu(null);
         return;
       }
+
       const sp = findSpliceHandle(w.x, w.z);
       if (sp) {
         onDeleteSplicePoint(sp.roadId, sp.index);
@@ -1179,10 +1181,30 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       return;
     }
 
-    if (activeTool === 'island') {
+        if (activeTool === 'island') {
       onAddIsland(Math.round(w.x * 2) / 2, Math.round(w.z * 2) / 2);
       return;
     }
+
+    if (activeTool === 'crosswalk' && onUpdateRoad) {
+      const hitRoad = findHit(w.x, w.z);
+      if (hitRoad?.kind === 'road' || hitRoad?.kind === 'median') {
+        const g = simRef.current.geoms.get(hitRoad.id);
+        if (g) {
+          const info = distanceToRoad(g, w.x, w.z);
+          const nearTo = info.along >= g.length * 0.5;
+          onUpdateRoad(
+            g.road.id,
+            nearTo
+              ? { hasCrosswalkTo: !g.road.hasCrosswalkTo }
+              : { hasCrosswalkFrom: !g.road.hasCrosswalkFrom },
+          );
+          onSelect({ kind: 'road', id: g.road.id });
+        }
+      }
+      return;
+    }
+
 
     if (activeTool === 'place' && onPlaceItem) {
       onPlaceItem(Math.round(w.x * 2) / 2, Math.round(w.z * 2) / 2);
@@ -1543,9 +1565,33 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       return;
     }
 
-    if (activeTool === 'road') {
-      const skipAuto = e.ctrlKey || e.metaKey;
-      const snapped = snapWorldPoint(w.x, w.z, simRef.current.network, simRef.current.geoms, undefined, skipAuto);
+            if (activeTool === 'road' || activeTool === 'ramp') {
+      const isSlipMode = activeTool === 'ramp';
+      const skipAuto = isSlipMode || e.ctrlKey || e.metaKey;
+      let snapped = snapWorldPoint(w.x, w.z, simRef.current.network, simRef.current.geoms, undefined, skipAuto);
+
+      // Snap slip lane onto the outside carriageway edge of the exit/entry road
+      if (isSlipMode) {
+        let bestEdgePt: { x: number; z: number } | null = null;
+        let bestDist = 14;
+        for (const g of simRef.current.geoms.values()) {
+          const info = distanceToRoad(g, w.x, w.z);
+          if (info.along < 2 || info.along > g.length - 2) continue;
+          const sp = sampleRoadAt(g, info.along);
+          const signedLat = (w.x - sp.x) * sp.rx + (w.z - sp.z) * sp.rz;
+          const side: 1 | -1 = signedLat >= 0 ? 1 : -1;
+          const outerLat = side * (side === 1 ? g.rightHalfWidth : g.leftHalfWidth);
+          const ex = sp.x + sp.rx * outerLat;
+          const ez = sp.z + sp.rz * outerLat;
+          const d = Math.hypot(w.x - ex, w.z - ez);
+          if (d < bestDist) {
+            bestDist = d;
+            bestEdgePt = { x: Math.round(ex * 2) / 2, z: Math.round(ez * 2) / 2 };
+          }
+        }
+        if (bestEdgePt) snapped = { ...snapped, x: bestEdgePt.x, z: bestEdgePt.z };
+      }
+
       const isRoadTouch = hit?.kind === 'road' || hit?.kind === 'median';
       if (!roadDraftFromId) {
         if (hit?.kind === 'node') {

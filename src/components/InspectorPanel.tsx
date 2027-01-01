@@ -651,15 +651,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  <label className="space-y-1">
+                                    <label className="space-y-1">
                     <span className="text-[11px] text-slate-500">Lanes Forward</span>
                     <input
                       type="number"
                       min={0}
-                      max={4}
+                      max={30}
                       value={selectedRoad.lanesForward}
                       onChange={(e) => {
-                        const val = Math.max(0, Math.min(4, Number(e.target.value)));
+                        const val = Math.max(0, Math.min(30, Number(e.target.value)));
                         const safeVal = val === 0 && selectedRoad.lanesBackward === 0 ? 1 : val;
                         onUpdateRoad(selectedRoad.id, {
                           lanesForward: safeVal,
@@ -681,10 +681,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <input
                       type="number"
                       min={0}
-                      max={4}
+                      max={30}
                       value={selectedRoad.lanesBackward}
                       onChange={(e) => {
-                        const val = Math.max(0, Math.min(4, Number(e.target.value)));
+                        const val = Math.max(0, Math.min(30, Number(e.target.value)));
                         const safeVal = val === 0 && selectedRoad.lanesForward === 0 ? 1 : val;
                         onUpdateRoad(selectedRoad.id, {
                           lanesBackward: safeVal,
@@ -2225,10 +2225,43 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </section>
             )}
 
-            {/* Selected Node Editor */}
+                        {/* Selected Node Editor (13-Step Engineering Setup Workflow) */}
             {selectedNode && (
               <section className="space-y-3 border-t border-slate-200 pt-4">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                  <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Intersection Setup Workflow (13 Steps)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 text-[10px]">
+                    {[
+                      ['1. Intersection', 'network'],
+                      ['2. Movement Defs', 'network'],
+                      ['3. Lane Geometry', 'network'],
+                      ['4. Lane Movements', 'network'],
+                      ['5. Pedestrians', 'network'],
+                      ['6. Volumes', 'demand'],
+                      ['7. Site Scenarios', 'demand'],
+                      ['8. Priorities', 'network'],
+                      ['9. Gap Acceptance', 'network'],
+                      ['10. Veh Movement Data', 'network'],
+                      ['11. Phasing & Timing', 'signals'],
+                      ['12. Demand & Sens.', 'demand'],
+                      ['13. Parameter Settings', 'vehicles'],
+                    ].map(([stepLabel, targetTab]) => (
+                      <button
+                        key={stepLabel}
+                        onClick={() => {
+                          if (targetTab !== 'network') onTabChange(targetTab as InspectorTab);
+                        }}
+                        className="truncate rounded border border-slate-200 bg-white px-1.5 py-1 text-left font-medium text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-900"
+                      >
+                        {stepLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="flex items-center justify-between">
+
                   <input
                     value={selectedNode.name}
                     onChange={(e) => onUpdateNode(selectedNode.id, { name: e.target.value })}

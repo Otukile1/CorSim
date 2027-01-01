@@ -74,6 +74,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       scene3d.scheduleNextFrame(loop);
     };
     scene3d.scheduleNextFrame(loop);
+    requestAnimationFrame(() => scene3d.resize());
 
     return () => {
       alive = false;
@@ -121,13 +122,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       </div>
     );
   }
-
-  return (
-    <div className="relative h-full w-full overflow-hidden bg-[#dce6f2]">
+      return (
+    <div
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+      className="relative flex-1 h-full w-full min-h-[300px] overflow-hidden bg-[#dce6f2] select-none"
+    >
       {/* Dedicated isolated WebGL canvas container */}
-      <div ref={mountRef} className="h-full w-full" />
+      <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
       {/* Collapsible bottom camera & lighting dock (no backdrop-filter over WebGL) */}
+
+
       <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
         <button
           onClick={() => setDockOpen((v) => !v)}

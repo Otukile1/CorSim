@@ -259,13 +259,22 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
               <p className="text-[10px] leading-snug text-slate-500">
                 Touch or cross roads to auto-build 3-leg or 4-leg intersections. Hold <strong>Ctrl</strong> to skip auto-intersection.
               </p>
-              <button
+                                          <button
                 onClick={() => onSetTool('road')}
                 className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'road' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
                 }`}
               >
                 {renderIconTile(<RoadCadIcon className="h-4 w-4" />, activeTool === 'road')} Add Road
+              </button>
+              <button
+                onClick={() => onSetTool('ramp')}
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
+                  activeTool === 'ramp' ? 'border-sky-800 bg-sky-700 text-white' : 'border-sky-200 bg-sky-50/70 text-sky-900 hover:bg-sky-100'
+                }`}
+                title="Click outside edge of exit road, click bends, right-click outside edge of entry road (no automatic Yield sign)"
+              >
+                {renderIconTile(<SlipLaneIcon className="h-4 w-4" />, activeTool === 'ramp')} Add Slip Lane (Exit → Entry)
               </button>
               <button
                 onClick={() => onSetTool('splice')}
@@ -286,11 +295,13 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
               {onAddSlipLane && (
                 <button
                   onClick={onAddSlipLane}
-                  className="flex w-full items-center gap-2 rounded-md border border-sky-200 bg-sky-50 px-2 py-1.5 text-left text-[11px] font-medium text-sky-900 hover:bg-sky-100"
+                  className="flex w-full items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50/80 px-2 py-1.5 text-left text-[11px] font-medium text-emerald-900 hover:bg-emerald-100"
+                  title="Auto-snap an outer-edge slip lane + channelizing island onto the selected road"
                 >
-                  {renderIconTile(<SlipLaneIcon className="h-4 w-4" />, false)} Add Slip Lane (+ Island)
+                  {renderIconTile(<SlipLaneIcon className="h-4 w-4" />, false)} Auto Slip Lane (+ Island)
                 </button>
               )}
+
               {onOpenCrossSection && (
                 <button
                   onClick={onOpenCrossSection}
@@ -339,7 +350,7 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
               <p className="text-[10px] leading-snug text-slate-500">
                 Place intersections or right-click any junction to set Yield/Stop approach priorities.
               </p>
-              <button
+                            <button
                 onClick={() => onSetTool('node')}
                 className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
                   activeTool === 'node' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
@@ -347,6 +358,25 @@ export const LeftToolPallets: React.FC<LeftToolPalletsProps> = ({
               >
                 {renderIconTile(<IntersectionCadIcon className="h-4 w-4" />, activeTool === 'node')} Add Intersection Node
               </button>
+              <button
+                onClick={() => onSetTool('crosswalk')}
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
+                  activeTool === 'crosswalk' ? 'border-amber-700 bg-amber-600 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
+                }`}
+                title="Click any road end near an intersection to place a pavement pedestrian crossing"
+              >
+                {renderIconTile(<CrossSectionIcon className="h-4 w-4" />, activeTool === 'crosswalk')} Pedestrian Crossing
+              </button>
+              <button
+                onClick={() => onSetTool('island')}
+                className={`flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[11px] font-medium ${
+                  activeTool === 'island' ? 'border-emerald-800 bg-emerald-700 text-white' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100'
+                }`}
+                title="Place Channelizing, Divisional, Pedestrian Refuge, or Rotary Island"
+              >
+                {renderIconTile(<IslandIcon className="h-4 w-4" />, activeTool === 'island')} Add Traffic Island
+              </button>
+
               <button
                 onClick={() => {
                   onSelectPlaceable({ category: 'asset', type: 'signal_mast', label: 'Signal Mast' });

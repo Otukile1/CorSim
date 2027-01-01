@@ -163,7 +163,7 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
       bands.push({ label: 'In Shld', widthM: medShoulder, fill: '#64748b', stroke: '#cbd5e1', kind: 'shoulder' });
     }
 
-    // Median + optional median-edge bike lanes/sidewalks
+        // Median + optional median-edge bike lanes/sidewalks
     if (medianW > 0) {
       const medFacNote: string[] = [];
       if (doMedian && (leftHasBk || rightHasBk)) medFacNote.push(`Cycle ${bkW.toFixed(1)}m`);
@@ -184,6 +184,36 @@ export const CrossSectionModal: React.FC<CrossSectionModalProps> = ({
         elevM: road.medianType === 'painted' || road.medianType === 'twltl' ? 0.01 : 0.16,
       });
     }
+
+    // Standalone Traffic Islands (Divisional, Channelizing, Pedestrian Refuge) intersecting this cross-section station
+    if (sampled && network.islands.length > 0) {
+      for (const isl of network.islands) {
+        const dx = isl.x - sampled.x;
+        const dz = isl.z - sampled.z;
+        const alongOff = Math.abs(dx * sampled.ux + dz * sampled.uz);
+        const latOff = dx * sampled.rx + dz * sampled.rz;
+        const halfLen = Math.max(isl.length, isl.width) * 0.55;
+        if (alongOff <= halfLen && Math.abs(latOff) <= (geom?.halfWidthTotal ?? 10) + 12) {
+          const islandBand: SectionBand = {
+            label:
+              isl.type === 'refuge'
+                ? 'Ped Island'
+                : isl.type === 'median_island' || isl.type === 'splitter'
+                  ? 'Divisional'
+                  : 'Channel Isl',
+            sublabel: isl.surface,
+            widthM: Math.max(0.8, isl.width),
+            fill: '#cde0c0',
+            stroke: '#1e293b',
+            kind: 'median',
+            elevM: 0.16,
+          };
+          if (latOff < 0) bands.unshift(islandBand);
+          else bands.push(islandBand);
+        }
+      }
+    }
+
 
     // Inner/median shoulder (right of median)
     if (medShoulder > 0) {
