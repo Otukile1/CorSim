@@ -253,10 +253,12 @@ export class TrafficScene3D {
     this.onSelectVehicle = onSelectVehicle;
     this.isSoftwareGl = detectSoftwareGl();
 
-    this.renderer = new THREE.WebGLRenderer({
+        this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      logarithmicDepthBuffer: true,
     });
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -270,24 +272,31 @@ export class TrafficScene3D {
     container.innerHTML = '';
     container.appendChild(this.renderer.domElement);
 
-    this.scene = new THREE.Scene();
+        this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xdce6f2);
-    this.scene.fog = new THREE.Fog(0xdce6f2, 160, 440);
+    this.scene.fog = new THREE.Fog(0xdce6f2, 1400, 4500);
 
     // Mandatory RoomEnvironment IBL
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.5, 2600);
+    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.5, 12000);
     this.camera.position.set(58, 52, 66);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.08;
+    this.controls.screenSpacePanning = false;
+    this.controls.panSpeed = 1.15;
+    this.controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     this.controls.maxPolarAngle = Math.PI * 0.485;
-    this.controls.minDistance = 8;
-    this.controls.maxDistance = 900;
+    this.controls.minDistance = 5;
+    this.controls.maxDistance = 3500;
     this.controls.target.set(0, 0, 0);
     this.controls.addEventListener('start', () => {
       this.cameraPresetGoal = null;
@@ -397,7 +406,7 @@ export class TrafficScene3D {
       roughness: 0.96,
       metalness: 0.0,
     });
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(950, 950), this.grassGroundMat);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), this.grassGroundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.02;
     ground.receiveShadow = true;
@@ -462,7 +471,7 @@ export class TrafficScene3D {
 
     if (mood === 'daylight') {
       this.scene.background = new THREE.Color(0xdce6f2);
-      this.scene.fog = new THREE.Fog(0xdce6f2, 160, 440);
+      this.scene.fog = new THREE.Fog(0xdce6f2, 1400, 4500);
       this.sunLight.color.setHex(0xfff4dc);
       this.sunLight.intensity = 2.0;
       this.sunLight.position.set(65, 110, 55);
@@ -473,7 +482,7 @@ export class TrafficScene3D {
       this.renderer.toneMappingExposure = 1.08;
     } else if (mood === 'golden') {
       this.scene.background = new THREE.Color(0xebd4b7);
-      this.scene.fog = new THREE.Fog(0xebd4b7, 130, 380);
+      this.scene.fog = new THREE.Fog(0xebd4b7, 1400, 4500);
       this.sunLight.color.setHex(0xffbe7b);
       this.sunLight.intensity = 2.35;
       this.sunLight.position.set(95, 38, 60);
@@ -484,7 +493,7 @@ export class TrafficScene3D {
       this.renderer.toneMappingExposure = 1.02;
     } else if (mood === 'dusk') {
       this.scene.background = new THREE.Color(0x1b2436);
-      this.scene.fog = new THREE.Fog(0x1b2436, 120, 360);
+      this.scene.fog = new THREE.Fog(0x1b2436, 1400, 4500);
       this.sunLight.color.setHex(0x93c5fd);
       this.sunLight.intensity = 0.65;
       this.sunLight.position.set(-50, 70, 50);
@@ -496,7 +505,7 @@ export class TrafficScene3D {
     } else {
       // Deep night mode with stars, moon, glowing street lamps & headlights
       this.scene.background = new THREE.Color(0x050914);
-      this.scene.fog = new THREE.Fog(0x050914, 140, 420);
+      this.scene.fog = new THREE.Fog(0x050914, 1400, 4500);
       this.sunLight.color.setHex(0x60a5fa);
       this.sunLight.intensity = 0.34;
       this.sunLight.position.set(-80, 95, -90);
@@ -747,9 +756,12 @@ export class TrafficScene3D {
       this.buildRoadInfrastructure3D(geom, curbMat, poleMat);
     }
 
-    // 2. Intersections & Roundabouts & Signal Mast Arms
+        // 2. Intersections, Seamless Road-Join Miters & Roundabouts
     for (const node of sim.network.nodes) {
-      if (node.controlType === 'external') continue;
+      const touchingCount = sim.network.roads.filter(
+        (r) => r.fromNodeId === node.id || r.toNodeId === node.id,
+      ).length;
+      if (node.controlType === 'external' && touchingCount < 2) continue;
       if (node.controlType === 'roundabout') {
         this.buildRoundabout3D(node, asphaltMat, sidewalkMat, curbMat, turfMat);
       } else {
@@ -1324,19 +1336,20 @@ export class TrafficScene3D {
     const curbContour = computeBellMouthContour(node, sim.geoms.values(), 0.38, 14);
     const apronContour = computeBellMouthContour(node, sim.geoms.values(), 1.85, 14);
 
-    if (asphaltContour && curbContour && apronContour && asphaltContour.points.length >= 3) {
-      // 1. Extruded outer bell-mouth sidewalk apron
-      const apronMesh = this.makeExtrudedContour(apronContour.points, 0.2, -0.02, sidewalkMat);
+        if (asphaltContour && curbContour && apronContour && asphaltContour.points.length >= 3) {
+      // 1. Outer bell-mouth sidewalk apron (lowest layer: top at y = 0.10)
+      const apronMesh = this.makeExtrudedContour(apronContour.points, 0.12, -0.02, sidewalkMat);
       this.staticGroup.add(apronMesh);
 
-      // 2. Crisp beveled kerb lip ring sitting flush just outside the asphalt return
-      const curbLipMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.78, metalness: 0.02 });
-      const curbMesh = this.makeExtrudedContour(curbContour.points, 0.22, -0.015, curbLipMat);
+      // 2. Curb lip ring (top at y = 0.125, strictly below asphalt top y = 0.155)
+      const curbLipMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85, metalness: 0.02 });
+      const curbMesh = this.makeExtrudedContour(curbContour.points, 0.13, -0.005, curbLipMat);
       this.staticGroup.add(curbMesh);
 
-      // 3. Flared bell-mouth asphalt carriageway matching exact curb return arcs
-      const padMesh = this.makeExtrudedContour(asphaltContour.points, 0.16, 0.0, asphaltMat);
+      // 3. Flared bell-mouth asphalt carriageway on top (top at y = 0.155, matching road deck!)
+      const padMesh = this.makeExtrudedContour(asphaltContour.points, 0.15, 0.005, asphaltMat);
       this.staticGroup.add(padMesh);
+
 
       // 4. Tactile drop-curb pedestrian ramp plates along curved bell-mouth noses
       if (node.tactileCurbs !== false) {

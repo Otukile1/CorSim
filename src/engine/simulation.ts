@@ -1194,8 +1194,17 @@ export class TrafficSimulation {
             );
             if (conflict) mustStopAtBar = true;
           }
-        } else if (nextNode.controlType === 'signal' || nextNode.controlType === 'actuated') {
-          const sig = this.getSignalForVehicle(nextNode, geom.road.id, v.turnIntent);
+                } else if (nextNode.controlType === 'signal' || nextNode.controlType === 'actuated') {
+          const isPermissiveTurn =
+            (this.network.handedness === 'LHD' && v.turnIntent === 'L') ||
+            (this.network.handedness === 'RHD' && v.turnIntent === 'R');
+          let sig = this.getSignalForVehicle(nextNode, geom.road.id, v.turnIntent);
+          if (sig.state === 'red' && isPermissiveTurn) {
+            const throughSig = this.getSignalForVehicle(nextNode, geom.road.id, 'T');
+            if (throughSig.state === 'green') {
+              sig = { state: 'green', code: 'g', remaining: throughSig.remaining };
+            }
+          }
           if (sig.code === 'R' || sig.state === 'red') {
             mustStopAtBar = true;
           } else if (sig.code === 'Y' || sig.state === 'yellow') {
@@ -1204,12 +1213,15 @@ export class TrafficSimulation {
               if (distToStop > 3.0) mustStopAtBar = true;
             }
           } else if (sig.code === 'g' && distToStop < 9.5) {
-            // Restricted green ('g'): proceed with caution and yield to conflicting box traffic
+            const critGapSec = nextNode.gapAcceptance?.criticalGapLeftSec ?? 4.1;
+            const conflictDist = Math.max(14, critGapSec * 7.5);
             const conflict = this.vehicles.some(
               (o) =>
                 o.id !== v.id &&
-                o.inIntersectionId === nextNode.id &&
-                Math.hypot(o.x - v.x, o.z - v.z) < 14,
+                (o.inIntersectionId === nextNode.id ||
+                  (o.currentRoadId !== geom.road.id &&
+                    Math.hypot(o.x - nextNode.x, o.z - nextNode.z) < conflictDist &&
+                    o.speed > 1.5)),
             );
             if (conflict) mustStopAtBar = true;
             else desiredV = Math.min(desiredV, 8.5);

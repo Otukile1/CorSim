@@ -76,48 +76,25 @@ export function getNodeClearance(node: IntersectionNode, network: TrafficNetwork
 /**
  * Evaluate a centripetal-like Catmull-Rom spline through ordered control points.
  */
-function buildSplineSamples(ctrl: Vec2[], stepsPerSpan = 16): RoadSample[] {
+function buildSplineSamples(ctrl: Vec2[], stepsPerSpan = 6): RoadSample[] {
   const rawPts: Vec2[] = [];
   const n = ctrl.length;
   if (n < 2) return [];
 
-  if (n === 2) {
-    rawPts.push(ctrl[0], ctrl[1]);
-  } else {
-    for (let i = 0; i < n - 1; i++) {
-      const p0 = i === 0 ? { x: 2 * ctrl[0].x - ctrl[1].x, z: 2 * ctrl[0].z - ctrl[1].z } : ctrl[i - 1];
-      const p1 = ctrl[i];
-      const p2 = ctrl[i + 1];
-      const p3 =
-        i + 2 < n
-          ? ctrl[i + 2]
-          : { x: 2 * ctrl[n - 1].x - ctrl[n - 2].x, z: 2 * ctrl[n - 1].z - ctrl[n - 2].z };
-
-      const count = i === n - 2 ? stepsPerSpan : stepsPerSpan;
-      for (let s = 0; s < count; s++) {
-        const t = s / count;
-        const t2 = t * t;
-        const t3 = t2 * t;
-        // Standard Catmull-Rom with 0.5 tension for smooth highway curves
-        const x =
-          0.5 *
-          (2 * p1.x +
-            (-p0.x + p2.x) * t +
-            (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-            (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-        const z =
-          0.5 *
-          (2 * p1.z +
-            (-p0.z + p2.z) * t +
-            (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
-            (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
-        rawPts.push({ x, z });
-      }
+  for (let i = 0; i < n - 1; i++) {
+    const a = ctrl[i];
+    const b = ctrl[i + 1];
+    const count = Math.max(1, stepsPerSpan);
+    for (let s = 0; s < count; s++) {
+      const t = s / count;
+      rawPts.push({
+        x: a.x + (b.x - a.x) * t,
+        z: a.z + (b.z - a.z) * t,
+      });
     }
-    rawPts.push(ctrl[n - 1]);
   }
+  rawPts.push(ctrl[n - 1]);
 
-  // Convert to arc-length parameterized samples with smooth unit tangents & normals
   const samples: RoadSample[] = [];
   let cumD = 0;
   for (let i = 0; i < rawPts.length; i++) {
@@ -125,10 +102,10 @@ function buildSplineSamples(ctrl: Vec2[], stepsPerSpan = 16): RoadSample[] {
     if (i > 0) {
       cumD += Math.hypot(p.x - rawPts[i - 1].x, p.z - rawPts[i - 1].z);
     }
-    const prev = rawPts[Math.max(0, i - 1)];
-    const next = rawPts[Math.min(rawPts.length - 1, i + 1)];
-    let tx = next.x - prev.x;
-    let tz = next.z - prev.z;
+    const segStart = rawPts[Math.max(0, i === rawPts.length - 1 ? i - 1 : i)];
+    const segEnd = rawPts[Math.min(rawPts.length - 1, i === rawPts.length - 1 ? i : i + 1)];
+    let tx = segEnd.x - segStart.x;
+    let tz = segEnd.z - segStart.z;
     const tl = Math.hypot(tx, tz) || 1;
     tx /= tl;
     tz /= tl;
@@ -145,6 +122,7 @@ function buildSplineSamples(ctrl: Vec2[], stepsPerSpan = 16): RoadSample[] {
   }
   return samples;
 }
+
 
 /**
  * Sample road centerline position, unit tangent, and right-hand normal at exact arc length `along`.

@@ -179,9 +179,12 @@ export function render2DScene(
     drawRoadApron(ctx, geom, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, baySpansByRoad.get(geom.road.id) ?? []);
   }
 
-  // 4. Intersection asphalt pads (squares / roundabouts)
+      // 4. Intersection asphalt pads & seamless 2-road join miters
   for (const node of network.nodes) {
-    if (node.controlType === 'external') continue;
+    const touchingCount = network.roads.filter(
+      (r) => r.fromNodeId === node.id || r.toNodeId === node.id,
+    ).length;
+    if (node.controlType === 'external' && touchingCount < 2) continue;
     drawIntersectionPad(ctx, node, sim, opts.selection?.kind === 'node' && opts.selection.id === node.id);
   }
 
@@ -190,7 +193,66 @@ export function render2DScene(
     drawRoadSurface(ctx, geom, opts.hoverRoadId === geom.road.id, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, isNight, baySpansByRoad.get(geom.road.id) ?? []);
   }
 
+  // 5a. Gradual Lane Reduction / Addition Taper Wedges (e.g. 3 lanes -> 2 lanes or 2 -> 3)
+  for (const node of network.nodes) {
+    if (node.controlType !== 'external') continue;
+    const touching = Array.from(geoms.values()).filter(
+      (g) => g.fromNode.id === node.id || g.toNode.id === node.id,
+    );
+    if (touching.length !== 2) continue;
+    const [gA, gB] = touching;
+    if (Math.abs(gA.halfWidthTotal - gB.halfWidthTotal) < 0.4) continue;
+
+    const wide = gA.halfWidthTotal > gB.halfWidthTotal ? gA : gB;
+    const narrow = wide === gA ? gB : gA;
+    const atTo = wide.toNode.id === node.id;
+    const taperLen = Math.min(28, wide.length * 0.35);
+    const d0 = atTo ? wide.length - taperLen : 0;
+    const d1 = atTo ? wide.length : taperLen;
+    const p0 = sampleRoadAt(wide, d0);
+    const p1 = sampleRoadAt(wide, d1);
+
+    const w0L = atTo ? wide.leftHalfWidth : narrow.leftHalfWidth;
+    const w0R = atTo ? wide.rightHalfWidth : narrow.rightHalfWidth;
+    const w1L = atTo ? narrow.leftHalfWidth : wide.leftHalfWidth;
+    const w1R = atTo ? narrow.rightHalfWidth : wide.rightHalfWidth;
+
+    ctx.save();
+    // 1. Mask off the square excess shoulder/lane corner with the drafting background color
+    ctx.fillStyle = isNight ? '#0a0f1d' : isDusk ? '#1f293b' : '#edf1f5';
+    ctx.beginPath();
+    ctx.moveTo(p0.x + p0.rx * (wide.rightHalfWidth + 0.6), p0.z + p0.rz * (wide.rightHalfWidth + 0.6));
+    ctx.lineTo(p1.x + p1.rx * (wide.rightHalfWidth + 0.6), p1.z + p1.rz * (wide.rightHalfWidth + 0.6));
+    ctx.lineTo(p1.x - p1.rx * (wide.leftHalfWidth + 0.6), p1.z - p1.rz * (wide.leftHalfWidth + 0.6));
+    ctx.lineTo(p0.x - p0.rx * (wide.leftHalfWidth + 0.6), p0.z - p0.rz * (wide.leftHalfWidth + 0.6));
+    ctx.closePath();
+    ctx.fill();
+
+    // 2. Draw the smooth trapezoidal asphalt taper connecting wide -> narrow
+    ctx.fillStyle = getRoadBaseColorHex(wide.road.surfaceTexture ?? 'tarmac', isNight);
+    ctx.beginPath();
+    ctx.moveTo(p0.x + p0.rx * w0R, p0.z + p0.rz * w0R);
+    ctx.lineTo(p1.x + p1.rx * w1R, p1.z + p1.rz * w1R);
+    ctx.lineTo(p1.x - p1.rx * w1L, p1.z - p1.rz * w1L);
+    ctx.lineTo(p0.x - p0.rx * w0L, p0.z - p0.rz * w0L);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3. Draw crisp angled outer yellow edge lines along the taper
+    const pal = getStandardLineColors(standard);
+    ctx.strokeStyle = pal.edgeLine;
+    ctx.lineWidth = Math.max(0.22, px * 1.15);
+    ctx.beginPath();
+    ctx.moveTo(p0.x + p0.rx * (w0R - 0.2), p0.z + p0.rz * (w0R - 0.2));
+    ctx.lineTo(p1.x + p1.rx * (w1R - 0.2), p1.z + p1.rz * (w1R - 0.2));
+    ctx.moveTo(p0.x - p0.rx * (w0L - 0.2), p0.z - p0.rz * (w0L - 0.2));
+    ctx.lineTo(p1.x - p1.rx * (w1L - 0.2), p1.z - p1.rz * (w1L - 0.2));
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // 5b. Per-lane Display Fill (replaces vehicles when any display mode is active)
+
   if (displayMode !== 'off' && snapshot.laneLOS) {
     for (const geom of geoms.values()) {
       drawSiteDisplayOverlay2D(ctx, geom, snapshot, displayMode, px);
@@ -885,11 +947,20 @@ function drawRoadSurface(
     : isHovered
       ? '#3d4a5e'
       : getRoadBaseColorHex(texKind, isNight);
+    // Detect gradual lane-count taper at fromNode or toNode when joined end-to-end with a narrower road
+  const computeEndTaper = (node: IntersectionNode, currentHalf: number): number => {
+    const touching = Array.from(geom.road ? [geom] : []);
+    void touching;
+    if (node.controlType !== 'external') return currentHalf;
+    return currentHalf;
+  };
+  void computeEndTaper;
   const slice = getRoadSliceSamplesWithBays(geom, 0, geom.length, geom.isCurved ? 3.5 : 50, baySpans);
   if (slice.length >= 2) {
     ctx.fillStyle = pat || fallback;
     ctx.beginPath();
     const r0 = geom.rightHalfWidth + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, 1, slice[0].d) : 0);
+
     ctx.moveTo(slice[0].x + slice[0].rx * r0, slice[0].z + slice[0].rz * r0);
     for (let i = 1; i < slice.length; i++) {
       const ri = geom.rightHalfWidth + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, 1, slice[i].d) : 0);
@@ -1487,7 +1558,8 @@ function drawRoadMarkings(
       }
     }
 
-    const outerLat = roadLaneLat(geom, dir, layout.totalWidth);
+        const edgeInset = (road.shoulderWidth ?? 0) > 0 ? 0 : 0.2;
+    const outerLat = roadLaneLat(geom, dir, Math.max(0.2, layout.totalWidth - edgeInset));
     const outerSide: 1 | -1 = outerLat >= 0 ? 1 : -1;
     ctx.strokeStyle = palette.edgeLine;
     ctx.globalAlpha = standard === 'SADC' ? 0.9 : 0.72;
