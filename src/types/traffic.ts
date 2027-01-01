@@ -5,6 +5,8 @@ export type ViewMode = '2d' | '3d' | 'split';
 export type EditorTool =
   | 'select'
   | 'road'
+  | 'ramp'
+  | 'crosswalk'
   | 'node'
   | 'splice'
   | 'island'
@@ -12,6 +14,7 @@ export type EditorTool =
   | 'place'
   | 'river'
   | 'pan';
+
 
 export type InspectorTab = 'network' | 'demand' | 'world' | 'signals' | 'vehicles' | 'analysis';
 
@@ -365,8 +368,10 @@ export type ControlType =
   | 'twsc'
   | 'awsc'
   | 'yield'
+  | 'left_in_left_out'
   | 'roundabout'
   | 'external';
+
 
 export type MedianType = 'none' | 'painted' | 'raised' | 'landscaped' | 'twltl';
 
@@ -483,8 +488,10 @@ export interface IntersectionNode {
 export interface RoadSegment {
   id: string;
   name: string;
+  isRamp?: boolean; // single-direction on/off ramp (no bell-mouths, connects to one side only)
   fromNodeId: string;
   toNodeId: string;
+
   lanesForward: number; // from -> to
   lanesBackward: number; // to -> from
   laneWidth: number; // meters
