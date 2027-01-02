@@ -223,10 +223,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const selectedNode = selection?.kind === 'node' ? network.nodes.find((n) => n.id === selection.id) : null;
   const selectedIsland = selection?.kind === 'island' ? network.islands.find((i) => i.id === selection.id) : null;
 
+    const [netSubTab, setNetSubTab] = useState<'scenarios' | 'roads' | 'intersection' | 'structure'>('roads');
+  const [demSubTab, setDemSubTab] = useState<'volumes' | 'phases'>('volumes');
   const [arcBow, setArcBow] = useState(0);
   useEffect(() => {
     setArcBow(0);
   }, [selectedRoad?.id]);
+  useEffect(() => {
+    if (selection?.kind === 'node' || selection?.kind === 'island') setNetSubTab('intersection');
+    else if (selection?.kind === 'road' || selection?.kind === 'median') setNetSubTab('roads');
+  }, [selection?.kind, selection?.id]);
+
 
   const signalNodes = network.nodes.filter(
     (n) => n.controlType === 'signal' || n.controlType === 'actuated',
@@ -242,14 +249,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     <aside className="flex h-full w-[388px] shrink-0 flex-col border-l border-slate-200 bg-white">
       {/* Tab Bar */}
       <div className="grid grid-cols-6 border-b border-slate-200 bg-slate-50/70">
-        {([
+                {([
           ['network', 'Network', Network],
           ['demand', 'Demand', GitBranch],
-          ['world', 'World', Trees],
+          ['world', 'Environment', Trees],
           ['signals', 'Signals', TrafficCone],
           ['vehicles', 'Vehicles', CarFront],
           ['analysis', 'Reports', BarChart3],
         ] as const).map(([key, label, Icon]) => {
+
           const active = tab === key;
           return (
             <button
@@ -268,24 +276,86 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         })}
       </div>
 
+            {/* Contextual Sub-Tab Bar for Network & Demand */}
+      {tab === 'network' && (
+        <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-100/80 px-1 py-1 gap-1">
+          {([
+            ['scenarios', 'Scenarios'],
+            ['roads', 'Roads'],
+            ['intersection', 'Intersection'],
+            ['structure', 'Structure'],
+          ] as const).map(([st, lbl]) => (
+            <button
+              key={st}
+              onClick={() => setNetSubTab(st)}
+              className={`rounded py-1 text-[10px] font-semibold transition-colors ${
+                netSubTab === st ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
+      {tab === 'demand' && (
+        <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-100/80 px-2 py-1 gap-1.5">
+          {([
+            ['volumes', 'Volumes & Routing'],
+            ['phases', 'Analysis Phases'],
+          ] as const).map(([st, lbl]) => (
+            <button
+              key={st}
+              onClick={() => setDemSubTab(st)}
+              className={`rounded py-1 text-[10.5px] font-semibold transition-colors ${
+                demSubTab === st ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Scrollable Inspector Body */}
       <div className={`flex-1 overflow-y-auto text-xs ${tab === 'demand' || tab === 'analysis' ? '' : 'space-y-5 p-4'}`}>
-        {/* ==================== DEMAND & 4-STEP TAB ==================== */}
+        {/* ==================== DEMAND TAB (Volumes & Routing / Phases) ==================== */}
         {tab === 'demand' && (
           <DemandPanel
             network={network}
             onUpdateNetwork={onUpdateNetwork}
             onUpdateRoad={onUpdateRoad}
+            activeSubTab={demSubTab}
+            selectedRoadId={selectedRoad?.id}
           />
         )}
 
         {/* ==================== NETWORK TAB ==================== */}
         {tab === 'network' && (
           <>
-            {/* Scenario Presets */}
+
+
+                        {/* ==================== NETWORK TAB ==================== */}
+        {tab === 'network' && (
+          <>
+            {netSubTab === 'scenarios' && (
+            <>
+            {/* Scenario Presets + Return to User Project */}
             <section className="space-y-2">
-              <div className="text-[11px] font-semibold text-slate-900">Scenario Templates</div>
+
+
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-900">Scenario Templates</span>
+                {network.id.startsWith('preset-') && (
+                  <button
+                    onClick={() => onLoadPreset('__restore_user_project__')}
+                    className="rounded border border-sky-600 bg-sky-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-700"
+                  >
+                    ← Back to My Project
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-2 gap-1.5">
+
                 {NETWORK_PRESETS.map((p) => (
                   <button
                     key={p.id}
@@ -615,9 +685,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               )}
             </section>
 
+                        </>
+            )}
+
+                        </>
+            )}
+
             {/* Selected Road / Median Editor */}
-            {selectedRoad && (
+            {netSubTab === 'roads' && selectedRoad && (
               <section className="space-y-3 border-t border-slate-200 pt-4">
+
+
                 {isMedianSelected && (
                   <div className="flex items-center justify-between rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-900">
                     <span>Median Selected — Drag blue edge handles to resize</span>
@@ -1070,8 +1148,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   )}
                 </div>
 
-                {/* Per-Lane Width, Storage Length, Control & Speed Limit */}
+                                {/* Per-Lane Configuration (Per-Approach Dropdown + Yellow Highlight Toggle) */}
                 {(() => {
+                  const hl = network.highlightedLane;
+                  const hlEnabled = hl !== null && hl !== undefined;
+                  const selFwdIdx =
+                    hl && hl.roadId === selectedRoad.id && hl.dir === 'forward'
+                      ? Math.min(Math.max(0, selectedRoad.lanesForward - 1), hl.laneIndex)
+                      : 0;
+                  const selBwdIdx =
+                    hl && hl.roadId === selectedRoad.id && hl.dir === 'backward'
+                      ? Math.min(Math.max(0, selectedRoad.lanesBackward - 1), hl.laneIndex)
+                      : 0;
+
+                  const setSelectedLane = (dir: 'forward' | 'backward', idx: number, forceShow = true) => {
+                    onUpdateNetwork((n) => ({
+                      ...n,
+                      highlightedLane:
+                        forceShow || n.highlightedLane !== null
+                          ? { roadId: selectedRoad.id, dir, laneIndex: idx }
+                          : null,
+                    }));
+                  };
+
                   const updateLaneCfg = (
                     dir: 'forward' | 'backward',
                     laneIdx: number,
@@ -1095,236 +1194,273 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     );
                   };
 
-                  const renderLaneRows = (dir: 'forward' | 'backward', laneCount: number) => {
+                  const renderApproachLaneEditor = (
+                    dir: 'forward' | 'backward',
+                    laneCount: number,
+                    activeIdx: number,
+                  ) => {
+                    if (laneCount <= 0) return null;
                     const cfgs =
                       dir === 'forward'
                         ? selectedRoad.laneConfigsForward
                         : selectedRoad.laneConfigsBackward;
+                    const idx = Math.max(0, Math.min(laneCount - 1, activeIdx));
+                    const cfg = cfgs?.[idx] || {};
+                    const isThisHighlighted =
+                      hlEnabled && hl?.roadId === selectedRoad.id && hl?.dir === dir && hl?.laneIndex === idx;
+
                     return (
-                      <div key={dir} className="space-y-1.5">
-                        <div className="text-[10px] font-medium text-slate-500">
-                          {dir === 'forward' ? 'Forward Lanes' : 'Reverse Lanes'} ({laneCount})
+                      <div key={dir} className="space-y-1.5 rounded border border-slate-200 bg-white p-2">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[10.5px] font-semibold text-slate-800">
+                            {dir === 'forward' ? 'Forward Approach' : 'Reverse Approach'}
+                          </span>
+                          <select
+                            value={idx}
+                            onChange={(e) => setSelectedLane(dir, Number(e.target.value), true)}
+                            className={`rounded border px-2 py-0.5 font-mono-num text-[10.5px] font-bold ${
+                              isThisHighlighted
+                                ? 'border-amber-500 bg-amber-100 text-amber-950'
+                                : 'border-slate-300 bg-slate-50 text-slate-800'
+                            }`}
+                          >
+                            {Array.from({ length: laneCount }, (_, i) => (
+                              <option key={i} value={i}>
+                                L{i + 1}
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                        {Array.from({ length: laneCount }, (_, idx) => {
-                          const cfg = cfgs?.[idx] || {};
-                          const label =
-                            laneCount === 1
-                              ? 'L1'
-                              : idx === 0
-                                ? 'In'
-                                : idx === laneCount - 1
-                                  ? 'Out'
-                                  : `L${idx + 1}`;
-                          return (
-                            <div
-                              key={idx}
-                              className="space-y-1.5 rounded border border-slate-200 bg-white p-1.5"
+
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={cfg.control ?? 'open'}
+                            onChange={(e) =>
+                              updateLaneCfg(dir, idx, { control: e.target.value as LaneControlType })
+                            }
+                            className="min-w-0 flex-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px]"
+                          >
+                            <option value="open">Open</option>
+                            <option value="turn_bay">Turn Bay</option>
+                            <option value="signal">Signalized</option>
+                            <option value="stop">Stop (R1)</option>
+                            <option value="yield">Yield (R2)</option>
+                            <option value="bus_only">Bus Only</option>
+                            <option value="bike">Bike Lane</option>
+                            <option value="hov">HOV</option>
+                            <option value="closed">Closed</option>
+                          </select>
+                          <select
+                            value={cfg.signalCode ?? 'auto'}
+                            onChange={(e) =>
+                              updateLaneCfg(dir, idx, { signalCode: e.target.value as 'auto' | SignalCode })
+                            }
+                            className="w-16 shrink-0 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono-num text-[10px] font-semibold"
+                          >
+                            <option value="auto">Auto</option>
+                            <option value="G">G (Full)</option>
+                            <option value="g">g (Restr)</option>
+                            <option value="Y">Y (Yel)</option>
+                            <option value="R">R (Red)</option>
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1">
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Width m</span>
+                            <input
+                              type="number"
+                              min={2.2}
+                              max={4.8}
+                              step={0.1}
+                              value={cfg.width ?? selectedRoad.laneWidth}
+                              onChange={(e) =>
+                                updateLaneCfg(dir, idx, {
+                                  width: Math.max(2.2, Math.min(4.8, Number(e.target.value))),
+                                })
+                              }
+                              className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Storage m</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={60}
+                              step={2}
+                              value={cfg.storageLength ?? 0}
+                              onChange={(e) =>
+                                updateLaneCfg(dir, idx, {
+                                  storageLength: Math.max(0, Math.min(60, Number(e.target.value))),
+                                })
+                              }
+                              className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Speed</span>
+                            <input
+                              type="number"
+                              min={20}
+                              max={120}
+                              step={5}
+                              value={cfg.speedLimitKmh ?? selectedRoad.speedLimitKmh}
+                              onChange={(e) =>
+                                updateLaneCfg(dir, idx, {
+                                  speedLimitKmh: Math.max(20, Math.min(120, Number(e.target.value))),
+                                })
+                              }
+                              className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1">
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Lane ID</span>
+                            <input
+                              type="text"
+                              value={cfg.laneId ?? `L${idx + 1}`}
+                              onChange={(e) => updateLaneCfg(dir, idx, { laneId: e.target.value })}
+                              className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Config</span>
+                            <select
+                              value={cfg.laneKind ?? 'full'}
+                              onChange={(e) => updateLaneCfg(dir, idx, { laneKind: e.target.value as LaneConfigKind })}
+                              className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px]"
                             >
-                              <div className="flex items-center gap-1.5">
-                                <span className="w-6 shrink-0 text-[10px] font-semibold text-slate-700">
-                                  {label}
-                                </span>
-                                <select
-                                  value={cfg.control ?? 'open'}
-                                  onChange={(e) =>
-                                    updateLaneCfg(dir, idx, {
-                                      control: e.target.value as LaneControlType,
-                                    })
-                                  }
-                                  className="min-w-0 flex-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px]"
-                                >
-                                  <option value="open">Open</option>
-                                  <option value="turn_bay">Turn Bay</option>
-                                  <option value="signal">Signalized</option>
-                                  <option value="stop">Stop (R1)</option>
-                                  <option value="yield">Yield (R2)</option>
-                                  <option value="bus_only">Bus Only</option>
-                                  <option value="bike">Bike Lane</option>
-                                  <option value="hov">HOV</option>
-                                  <option value="closed">Closed</option>
-                                </select>
-                                <select
-                                  value={cfg.signalCode ?? 'auto'}
-                                  onChange={(e) =>
-                                    updateLaneCfg(dir, idx, {
-                                      signalCode: e.target.value as 'auto' | SignalCode,
-                                    })
-                                  }
-                                  title="Lane Signal Override: G=Permitted Green, g=Restricted Green, Y=Yellow, R=Red"
-                                  className="w-16 shrink-0 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono-num text-[10px] font-semibold"
-                                >
-                                  <option value="auto">Auto</option>
-                                  <option value="G">G (Full)</option>
-                                  <option value="g">g (Restr)</option>
-                                  <option value="Y">Y (Yel)</option>
-                                  <option value="R">R (Red)</option>
-                                </select>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1">
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Width m</span>
-                                  <input
-                                    type="number"
-                                    min={2.2}
-                                    max={4.8}
-                                    step={0.1}
-                                    value={cfg.width ?? selectedRoad.laneWidth}
-                                    onChange={(e) =>
-                                      updateLaneCfg(dir, idx, {
-                                        width: Math.max(2.2, Math.min(4.8, Number(e.target.value))),
-                                      })
-                                    }
-                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
-                                  />
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Storage m</span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={60}
-                                    step={2}
-                                    value={cfg.storageLength ?? 0}
-                                    onChange={(e) =>
-                                      updateLaneCfg(dir, idx, {
-                                        storageLength: Math.max(
-                                          0,
-                                          Math.min(60, Number(e.target.value)),
-                                        ),
-                                      })
-                                    }
-                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
-                                  />
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Speed</span>
-                                  <input
-                                    type="number"
-                                    min={20}
-                                    max={120}
-                                    step={5}
-                                    value={cfg.speedLimitKmh ?? selectedRoad.speedLimitKmh}
-                                    onChange={(e) =>
-                                      updateLaneCfg(dir, idx, {
-                                        speedLimitKmh: Math.max(
-                                          20,
-                                          Math.min(120, Number(e.target.value)),
-                                        ),
-                                      })
-                                    }
-                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
-                                  />
-                                </label>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1">
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Lane ID</span>
-                                  <input
-                                    type="text"
-                                    value={cfg.laneId ?? `${dir === 'forward' ? 'F' : 'B'}${idx + 1}`}
-                                    onChange={(e) => updateLaneCfg(dir, idx, { laneId: e.target.value })}
-                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
-                                  />
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Config</span>
-                                  <select
-                                    value={cfg.laneKind ?? 'full'}
-                                    onChange={(e) => updateLaneCfg(dir, idx, { laneKind: e.target.value as LaneConfigKind })}
-                                    className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px]"
-                                  >
-                                    <option value="full">Full Len</option>
-                                    <option value="short">Short</option>
-                                    <option value="short_parking">Short+Pkg</option>
-                                  </select>
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Type</span>
-                                  <select
-                                    value={cfg.laneType ?? 'normal'}
-                                    onChange={(e) => updateLaneCfg(dir, idx, { laneType: e.target.value as LaneTypeKind })}
-                                    className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px]"
-                                  >
-                                    <option value="normal">Normal</option>
-                                    <option value="slip_low">Slip (Low)</option>
-                                    <option value="slip_high">Slip (High)</option>
-                                  </select>
-                                </label>
-                              </div>
-                              <div className="grid grid-cols-2 gap-1">
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Lane Len (m)</span>
-                                  <input
-                                    type="number"
-                                    min={5}
-                                    max={500}
-                                    step={5}
-                                    value={cfg.laneLengthM ?? 60}
-                                    onChange={(e) => updateLaneCfg(dir, idx, { laneLengthM: Number(e.target.value) })}
-                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
-                                  />
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="text-[9px] text-slate-500">Base Sat (pcu/h)</span>
-                                  <input
-                                    type="number"
-                                    min={800}
-                                    max={2400}
-                                    step={50}
-                                    value={cfg.baseSatFlow ?? 1900}
-                                    onChange={(e) => updateLaneCfg(dir, idx, { baseSatFlow: Number(e.target.value) })}
-                                    className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
-                                  />
-                                </label>
-                              </div>
-                              <label className="flex items-center gap-1.5 text-[9.5px] text-slate-600 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(cfg.excludeFromSignalAnalysis)}
-                                  onChange={(e) =>
-                                    updateLaneCfg(dir, idx, { excludeFromSignalAnalysis: e.target.checked })
-                                  }
-                                />
-                                Exclude slip/bypass from signal analysis
-                              </label>
-                            </div>
-                          );
-                        })}
+                              <option value="full">Full Len</option>
+                              <option value="short">Short</option>
+                              <option value="short_parking">Short+Pkg</option>
+                            </select>
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Type</span>
+                            <select
+                              value={cfg.laneType ?? 'normal'}
+                              onChange={(e) => updateLaneCfg(dir, idx, { laneType: e.target.value as LaneTypeKind })}
+                              className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-[9.5px]"
+                            >
+                              <option value="normal">Normal</option>
+                              <option value="slip_low">Slip (Low)</option>
+                              <option value="slip_high">Slip (High)</option>
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1">
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Lane Len (m)</span>
+                            <input
+                              type="number"
+                              min={5}
+                              max={500}
+                              step={5}
+                              value={cfg.laneLengthM ?? 60}
+                              onChange={(e) => updateLaneCfg(dir, idx, { laneLengthM: Number(e.target.value) })}
+                              className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-[9px] text-slate-500">Base Sat (pcu/h)</span>
+                            <input
+                              type="number"
+                              min={800}
+                              max={2400}
+                              step={50}
+                              value={cfg.baseSatFlow ?? 1900}
+                              onChange={(e) => updateLaneCfg(dir, idx, { baseSatFlow: Number(e.target.value) })}
+                              className="font-mono-num w-full rounded border border-slate-200 px-1 py-0.5 text-[10px]"
+                            />
+                          </label>
+                        </div>
+
+                        <label className="flex items-center gap-1.5 text-[9.5px] text-slate-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(cfg.excludeFromSignalAnalysis)}
+                            onChange={(e) =>
+                              updateLaneCfg(dir, idx, { excludeFromSignalAnalysis: e.target.checked })
+                            }
+                          />
+                          Exclude slip/bypass from signal analysis
+                        </label>
                       </div>
                     );
                   };
 
                   return (
                     <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-1">
                         <span className="text-[11px] font-semibold text-slate-800">
                           Per-Lane Configuration
                         </span>
-                        {(selectedRoad.laneConfigsForward || selectedRoad.laneConfigsBackward) && (
+                        <div className="flex items-center gap-1">
                           <button
                             onClick={() =>
-                              onUpdateRoad(selectedRoad.id, {
-                                laneConfigsForward: undefined,
-                                laneConfigsBackward: undefined,
-                              })
+                              onUpdateNetwork((n) => ({
+                                ...n,
+                                highlightedLane: n.highlightedLane
+                                  ? null
+                                  : {
+                                      roadId: selectedRoad.id,
+                                      dir: selectedRoad.lanesForward > 0 ? 'forward' : 'backward',
+                                      laneIndex: 0,
+                                    },
+                              }))
                             }
-                            className="flex items-center gap-0.5 text-[10px] font-medium text-slate-500 hover:text-slate-900"
+                            className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                              hlEnabled
+                                ? 'border-amber-500 bg-amber-400 text-slate-950'
+                                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                            }`}
+                            title="Toggle yellow lane highlight on the 2D road"
                           >
-                            <RotateCcw className="h-2.5 w-2.5" /> Reset
+                            {hlEnabled ? 'Highlight ON' : 'Highlight OFF'}
                           </button>
-                        )}
+                          {(selectedRoad.laneConfigsForward || selectedRoad.laneConfigsBackward) && (
+                            <button
+                              onClick={() =>
+                                onUpdateRoad(selectedRoad.id, {
+                                  laneConfigsForward: undefined,
+                                  laneConfigsBackward: undefined,
+                                })
+                              }
+                              className="flex items-center gap-0.5 text-[10px] font-medium text-slate-500 hover:text-slate-900"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" /> Reset
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      {renderLaneRows('forward', selectedRoad.lanesForward)}
-                      {renderLaneRows('backward', selectedRoad.lanesBackward)}
+                      {renderApproachLaneEditor('forward', selectedRoad.lanesForward, selFwdIdx)}
+                      {renderApproachLaneEditor('backward', selectedRoad.lanesBackward, selBwdIdx)}
                     </div>
                   );
                 })()}
 
+
+                              </section>
+            )}
+
+            {netSubTab === 'structure' && selectedRoad && (
+              <section className="space-y-3">
+                              </section>
+            )}
+
+            {netSubTab === 'structure' && selectedRoad && (
+              <section className="space-y-3">
                 {/* Structure, Street Lighting, Guardrails & Storm Drainage */}
                 <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                   <div className="text-[11px] font-semibold text-slate-800">
                     Structure, Lighting & Drainage
                   </div>
+
+
                   <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-0.5">
                       <span className="text-[10px] text-slate-600">Structure</span>
@@ -1471,9 +1607,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 </div>
 
+                              </section>
+            )}
+
+            {/* Lane Movement Arrows (Inside Intersection Sub-Tab) */}
+            {netSubTab === 'intersection' && selectedRoad && (
+              <section className="space-y-3">
                 {/* Per-Lane Movement Arrows Selector */}
                 {(() => {
                   const fromNode = network.nodes.find((n) => n.id === selectedRoad.fromNodeId);
+
                   const toNode = network.nodes.find((n) => n.id === selectedRoad.toNodeId);
                   const hasCustom =
                     (selectedRoad.laneMovementsForward && selectedRoad.laneMovementsForward.length > 0) ||
@@ -1603,8 +1746,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   );
                 })()}
 
+                              </section>
+            )}
+
+            {netSubTab === 'roads' && selectedRoad && (
+              <section className="space-y-3">
                 {/* Approach Volume & Splits */}
                 <div className="grid grid-cols-3 gap-2">
+
                   <label className="space-y-1">
                     <span className="text-[10px] text-slate-500">Vol Fwd (vph)</span>
                     <input
@@ -2225,9 +2374,97 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </section>
             )}
 
-                        {/* Selected Node Editor (13-Step Engineering Setup Workflow) */}
-            {selectedNode && (
+                                                            {/* Selected Stopline Inspector (Assign Signal Timing, Yield, or Stop Control) */}
+            {selection?.kind === 'stopline' && (() => {
+              const [slRoadId, slEnd] = selection.id.split(':') as [string, 'from' | 'to'];
+              const slRoad = network.roads.find((r) => r.id === slRoadId);
+              const slNodeId = slRoad ? (slEnd === 'to' ? slRoad.toNodeId : slRoad.fromNodeId) : undefined;
+              const slNode = network.nodes.find((n) => n.id === slNodeId);
+              if (!slRoad || !slNode) return null;
+              const curPri = slNode.legPriorities?.[slRoad.id] ?? 'free';
+              return (
+                <section className="space-y-2.5 rounded-lg border border-sky-300 bg-sky-50/70 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-sky-950">
+                      Stopline: {slRoad.name} ({slEnd === 'to' ? 'Fwd End' : 'Rev End'})
+                    </span>
+                    <button
+                      onClick={() => onTabChange('signals')}
+                      className="rounded bg-sky-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-800"
+                    >
+                      Open Signals →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {([
+                      ['signal', 'Signal'],
+                      ['yield', 'Yield'],
+                      ['stop', 'Stop'],
+                      ['free', 'Free'],
+                    ] as const).map(([val, lbl]) => {
+                      const isActive =
+                        val === 'signal'
+                          ? slNode.controlType === 'signal' || slNode.controlType === 'actuated'
+                          : curPri === val;
+                      return (
+                        <button
+                          key={val}
+                          onClick={() => {
+                            if (val === 'signal') {
+                              onUpdateNode(slNode.id, { controlType: 'signal' });
+                              onTabChange('signals');
+                            } else {
+                              onUpdateNode(slNode.id, {
+                                controlType: slNode.controlType === 'signal' ? 'yield' : slNode.controlType,
+                                legPriorities: { ...(slNode.legPriorities || {}), [slRoad.id]: val },
+                              });
+                            }
+                          }}
+                          className={`rounded border py-1 text-[10px] font-semibold ${
+                            isActive
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-slate-700">
+                      <span>Stopline Setback</span>
+                      <span className="font-mono-num">
+                        {(slEnd === 'to' ? slRoad.stopLineOffsetTo ?? 0 : slRoad.stopLineOffsetFrom ?? 0).toFixed(1)} m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={18}
+                      step={0.5}
+                      value={slEnd === 'to' ? slRoad.stopLineOffsetTo ?? 0 : slRoad.stopLineOffsetFrom ?? 0}
+                      onChange={(e) =>
+                        onUpdateRoad(
+                          slRoad.id,
+                          slEnd === 'to'
+                            ? { stopLineOffsetTo: Number(e.target.value) }
+                            : { stopLineOffsetFrom: Number(e.target.value) },
+                        )
+                      }
+                      className="w-full"
+                    />
+                  </label>
+                </section>
+              );
+            })()}
+
+            {/* Selected Node Editor (13-Step Engineering Setup Workflow) */}
+            {netSubTab === 'intersection' && selectedNode && (
               <section className="space-y-3 border-t border-slate-200 pt-4">
+
+
+
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
                   <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     Intersection Setup Workflow (13 Steps)
@@ -2685,9 +2922,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </section>
             )}
 
-            {/* Selected Island Editor */}
-            {selectedIsland && (
+                        {/* Selected Island Editor */}
+            {netSubTab === 'intersection' && selectedIsland && (
               <section className="space-y-3 border-t border-slate-200 pt-4">
+
                 <div className="flex items-center justify-between">
                   <input
                     value={selectedIsland.name}
@@ -2871,8 +3109,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </section>
             )}
 
-            {/* Selected Connector Inspector */}
-            {selection?.kind === 'connector' && (() => {
+                        {/* Selected Connector Inspector */}
+            {netSubTab === 'intersection' && selection?.kind === 'connector' && (() => {
+
               const geoms = buildRoadGeometryMap(network);
               let conn: ReturnType<typeof computeNodeConnectors>[number] | null = null;
               for (const nd of network.nodes) {

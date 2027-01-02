@@ -115,20 +115,30 @@ interface Viewport2DProps {
   onAddRiverPoint?: (x: number, z: number) => void;
   onMoveAsset?: (id: string, x: number, z: number) => void;
   onMoveProp?: (id: string, x: number, z: number) => void;
+    onMoveRoadEnd?: (roadId: string, end: 'from' | 'to', wx: number, wz: number, commitSnap?: boolean) => void;
+  onSelectLane?: (roadId: string, dir: 'forward' | 'backward', laneIndex: number) => void;
   onMoveStopLine?: (roadId: string, end: 'from' | 'to', setback: number) => void;
   onInsertSplicePoint: (roadId: string, x: number, z: number) => void;
+
   onMoveSplicePoint: (roadId: string, index: number, x: number, z: number) => void;
   onDeleteSplicePoint: (roadId: string, index: number) => void;
   onUpdateConnector?: (override: ConnectorOverride) => void;
   onResetConnector?: (connectorId: string) => void;
   onRestoreNodeConnectors?: (nodeId: string) => void;
-  networkVersion: number;
+    networkVersion: number;
   losMode?: boolean;
   siteDisplayMode?: SiteDisplayMode;
   showStreetNames?: boolean;
   showConnectors?: boolean;
+  showGrid?: boolean;
+  showArrows?: boolean;
+  showQueueBars?: boolean;
+  showLabels?: boolean;
+  showConflicts?: boolean;
+  showErrors?: boolean;
   onToggleStreetNames?: () => void;
 }
+
 
 export const Viewport2D: React.FC<Viewport2DProps> = ({
   simRef,
@@ -165,31 +175,34 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
   onPlaceItem,
   onAddRiverPoint,
   onMoveAsset,
-  onMoveProp,
+    onMoveProp,
+  onMoveRoadEnd,
+  onSelectLane,
   onMoveStopLine,
   onInsertSplicePoint,
+
   onMoveSplicePoint,
   onDeleteSplicePoint,
   onUpdateConnector,
   onResetConnector,
   onRestoreNodeConnectors,
-  networkVersion,
+    networkVersion,
   losMode = false,
   siteDisplayMode,
   showStreetNames = true,
   showConnectors = true,
+  showGrid = true,
+  showArrows = true,
+  showQueueBars = true,
+  showLabels = true,
+  showConflicts = true,
+  showErrors = true,
   onToggleStreetNames,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const camRef = useRef<Camera2D>({ x: 0, z: 0, zoom: 4.2 });
 
-  const [showGrid, setShowGrid] = useState(true);
-  const [showLabels, setShowLabels] = useState(true);
-  const [showArrows, setShowArrows] = useState(true);
-  const [showQueueBars, setShowQueueBars] = useState(true);
-  const [showConflicts, setShowConflicts] = useState(true);
-  const [showErrors, setShowErrors] = useState(true);
   const [hoverRoadId, setHoverRoadId] = useState<string | null>(null);
   const [hoverNodeId, setHoverNodeId] = useState<string | null>(null);
   const [hoverErrorId, setHoverErrorId] = useState<string | null>(null);
@@ -1517,8 +1530,47 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           return;
         }
       }
-      const stHandle = findStopLineHandle(w.x, w.z);
+            if (selection?.kind === 'road' && onMoveRoadEnd) {
+        const g = simRef.current.geoms.get(selection.id);
+        if (g) {
+          const endHitR = Math.max(2.6, 12 / camRef.current.zoom);
+          if (Math.hypot(w.x - g.fromNode.x, w.z - g.fromNode.z) <= endHitR) {
+            dragRef.current = {
+              active: true,
+              mode: 'stopline',
+              id: g.road.id,
+              stopEnd: 'from',
+              handleT: -1,
+              startX: e.clientX,
+              startY: e.clientY,
+              lastWx: w.x,
+              lastWz: w.z,
+              origX: w.x,
+              origZ: w.z,
+            };
+            return;
+          }
+          if (Math.hypot(w.x - g.toNode.x, w.z - g.toNode.z) <= endHitR) {
+            dragRef.current = {
+              active: true,
+              mode: 'stopline',
+              id: g.road.id,
+              stopEnd: 'to',
+              handleT: -1,
+              startX: e.clientX,
+              startY: e.clientY,
+              lastWx: w.x,
+              lastWz: w.z,
+              origX: w.x,
+              origZ: w.z,
+            };
+            return;
+          }
+        }
+      }
+            const stHandle = findStopLineHandle(w.x, w.z);
       if (stHandle) {
+        onSelect({ kind: 'stopline', id: `${stHandle.roadId}:${stHandle.end}` });
         dragRef.current = {
           active: true,
           mode: 'stopline',
@@ -1533,6 +1585,8 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         };
         return;
       }
+
+
       const sp = findSpliceHandle(w.x, w.z);
       if (sp) {
         const road = simRef.current.network.roads.find((r) => r.id === sp.roadId);
@@ -1593,11 +1647,11 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
       }
 
       const isRoadTouch = hit?.kind === 'road' || hit?.kind === 'median';
-      if (!roadDraftFromId) {
-        if (hit?.kind === 'node') {
+            if (!roadDraftFromId) {
+        if (!isSlipMode && hit?.kind === 'node') {
           setRoadDraftFromId(hit.id);
-        } else if (isRoadTouch && !skipAuto && onSplitRoadAtPoint) {
-          const joinId = onSplitRoadAtPoint(hit.id, w.x, w.z);
+        } else if (!isSlipMode && isRoadTouch && onSplitRoadAtPoint) {
+          const joinId = onSplitRoadAtPoint(hit.id, snapped.x, snapped.z);
           setRoadDraftFromId(joinId ?? onAddNode(snapped.x, snapped.z));
         } else {
           const id = onAddNode(snapped.x, snapped.z);
@@ -1605,24 +1659,27 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         }
         setRoadDraftSplicePoints([]);
       } else {
-        // Clicking an existing node finishes the road immediately with accumulated splice points
-        if (hit?.kind === 'node' && hit.id !== roadDraftFromId) {
-          onConnectRoad(roadDraftFromId, hit.id, newRoadName, roadDraftSplicePoints, skipAuto);
+        if (!isSlipMode && hit?.kind === 'node' && hit.id !== roadDraftFromId) {
+          onConnectRoad(roadDraftFromId, hit.id, newRoadName, roadDraftSplicePoints, false);
           setRoadDraftFromId(null);
           setRoadDraftSplicePoints([]);
-        } else if (isRoadTouch && !skipAuto && onSplitRoadAtPoint) {
-          // Clicking an existing road (or its median) auto-splits it into a full 3-leg intersection
-          const joinId = onSplitRoadAtPoint(hit.id, w.x, w.z);
+        } else if (!isSlipMode && isRoadTouch && onSplitRoadAtPoint) {
+          const joinId = onSplitRoadAtPoint(hit.id, snapped.x, snapped.z);
           if (joinId && joinId !== roadDraftFromId) {
             onConnectRoad(roadDraftFromId, joinId, newRoadName, roadDraftSplicePoints, false);
             setRoadDraftFromId(null);
             setRoadDraftSplicePoints([]);
           }
+        } else if (isSlipMode && isRoadTouch) {
+          const endId = onAddNode(snapped.x, snapped.z);
+          onConnectRoad(roadDraftFromId, endId, newRoadName, roadDraftSplicePoints, true);
+          setRoadDraftFromId(null);
+          setRoadDraftSplicePoints([]);
         } else {
-          // Each left-click adds a splice/bend point until right-click finishes the road
           setRoadDraftSplicePoints((prev) => [...prev, { x: snapped.x, z: snapped.z }]);
         }
       }
+
       return;
     }
 
@@ -1677,35 +1734,62 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         if (p) {
           dragRef.current = { active: true, mode: 'prop', id: p.id, startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: p.x, origZ: p.z };
         }
-      } else if (hit.kind === 'road' && onMoveRoad) {
-        const r = simRef.current.network.roads.find((rd) => rd.id === hit.id);
-        const fn = r ? simRef.current.network.nodes.find((nd) => nd.id === r.fromNodeId) : undefined;
-        const tn = r ? simRef.current.network.nodes.find((nd) => nd.id === r.toNodeId) : undefined;
-        if (r && fn && tn) {
-          dragRef.current = {
-            active: true,
-            mode: 'road_move',
-            id: r.id,
-            startX: e.clientX,
-            startY: e.clientY,
-            lastWx: w.x,
-            lastWz: w.z,
-            origX: w.x,
-            origZ: w.z,
-            origRoadMove: {
-              fromId: fn.id,
-              toId: tn.id,
-              from: { x: fn.x, z: fn.z },
-              to: { x: tn.x, z: tn.z },
-              splices: (r.splicePoints || []).map((pt) => ({ ...pt })),
-            },
-          };
+                  } else if (hit.kind === 'road') {
+        if ((e.ctrlKey || e.metaKey) && onSelectLane) {
+          const g = simRef.current.geoms.get(hit.id);
+
+          if (g) {
+            const info = distanceToRoad(g, w.x, w.z);
+            const sp = sampleRoadAt(g, info.along);
+            const signedLat = (w.x - sp.x) * sp.rx + (w.z - sp.z) * sp.rz;
+            const isFwd =
+              g.road.lanesBackward === 0 ||
+              (g.road.lanesForward > 0 && signedLat * g.sideSign >= 0);
+            const dir: 'forward' | 'backward' = isFwd ? 'forward' : 'backward';
+            const count = dir === 'forward' ? g.road.lanesForward : g.road.lanesBackward;
+            if (count > 0) {
+              const distFromMed = Math.max(0, Math.abs(signedLat) - g.medianHalf - g.medianShoulder);
+              const laneIdx = Math.max(
+                0,
+                Math.min(count - 1, Math.floor(distFromMed / (g.road.laneWidth || 3.5))),
+              );
+              onSelectLane(g.road.id, dir, laneIdx);
+            }
+          }
+        }
+        if (onMoveRoad) {
+          const r = simRef.current.network.roads.find((rd) => rd.id === hit.id);
+          const fn = r ? simRef.current.network.nodes.find((nd) => nd.id === r.fromNodeId) : undefined;
+          const tn = r ? simRef.current.network.nodes.find((nd) => nd.id === r.toNodeId) : undefined;
+          if (r && fn && tn) {
+            dragRef.current = {
+              active: true,
+              mode: 'road_move',
+              id: r.id,
+              startX: e.clientX,
+              startY: e.clientY,
+              lastWx: w.x,
+              lastWz: w.z,
+              origX: w.x,
+              origZ: w.z,
+              origRoadMove: {
+                fromId: fn.id,
+                toId: tn.id,
+                from: { x: fn.x, z: fn.z },
+                to: { x: tn.x, z: tn.z },
+                splices: (r.splicePoints || []).map((pt) => ({ ...pt })),
+              },
+            };
+          }
         }
       }
-    } else {
+
+        } else {
       if (onMultiSelect) onMultiSelect([]);
       onSelect(null);
+      if (onSelectLane) onSelectLane('', 'forward', -1);
       simRef.current.selectedVehicleId = null;
+
       dragRef.current = { active: true, mode: 'pan', startX: e.clientX, startY: e.clientY, lastWx: w.x, lastWz: w.z, origX: camRef.current.x, origZ: camRef.current.z };
     }
   };
@@ -1728,20 +1812,25 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
           dragRef.current.lastWx = w.x;
           dragRef.current.lastWz = w.z;
         }
-      } else if (dragRef.current.mode === 'stopline' && dragRef.current.id && dragRef.current.stopEnd && onMoveStopLine) {
-        const g = simRef.current.geoms.get(dragRef.current.id);
-        if (g) {
-          const info = distanceToRoad(g, w.x, w.z);
-          const setback =
-            dragRef.current.stopEnd === 'to'
-              ? g.length - g.trimTo - 0.5 - info.along
-              : info.along - g.trimFrom - 0.5;
-          onMoveStopLine(
-            dragRef.current.id,
-            dragRef.current.stopEnd,
-            Math.round(Math.max(0, Math.min(18, setback)) * 2) / 2,
-          );
+            } else if (dragRef.current.mode === 'stopline' && dragRef.current.id && dragRef.current.stopEnd) {
+        if (dragRef.current.handleT === -1 && onMoveRoadEnd) {
+          onMoveRoadEnd(dragRef.current.id, dragRef.current.stopEnd, w.x, w.z, false);
+        } else if (onMoveStopLine) {
+          const g = simRef.current.geoms.get(dragRef.current.id);
+          if (g) {
+            const info = distanceToRoad(g, w.x, w.z);
+            const setback =
+              dragRef.current.stopEnd === 'to'
+                ? g.length - g.trimTo - 0.5 - info.along
+                : info.along - g.trimFrom - 0.5;
+            onMoveStopLine(
+              dragRef.current.id,
+              dragRef.current.stopEnd,
+              Math.round(Math.max(0, Math.min(18, setback)) * 2) / 2,
+            );
+          }
         }
+
       } else if (dragRef.current.mode === 'splice' && dragRef.current.id && dragRef.current.spliceIndex !== undefined) {
         const rawX = dragRef.current.origX + dx / camRef.current.zoom;
         const rawZ = dragRef.current.origZ + dy / camRef.current.zoom;
@@ -2177,13 +2266,19 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
             disabled: found.disabled,
             deleted: found.deleted,
           };
-          if (dragRef.current.mode === 'connector_splice' && dragRef.current.spliceIndex !== undefined) {
-            baseOv.splicePoints![dragRef.current.spliceIndex] = {
+                    if (dragRef.current.mode === 'connector_splice' && dragRef.current.spliceIndex !== undefined) {
+            const pts = [...(baseOv.splicePoints || [])];
+            while (pts.length <= dragRef.current.spliceIndex) {
+              pts.push({ x: Math.round(w.x * 4) / 4, z: Math.round(w.z * 4) / 4 });
+            }
+            pts[dragRef.current.spliceIndex] = {
               x: Math.round(w.x * 4) / 4,
               z: Math.round(w.z * 4) / 4,
             };
+            baseOv.splicePoints = pts;
             onUpdateConnector(baseOv);
-          } else if (dragRef.current.mode === 'connector_from') {
+          }
+else if (dragRef.current.mode === 'connector_from') {
             const g = geoms.get(found.fromRoadId);
             if (g) {
               const info = distanceToRoad(g, w.x, w.z);
@@ -2240,14 +2335,28 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
     setHoverNodeId(hit?.kind === 'node' ? hit.id : null);
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const wasRoadEndDrag =
+      dragRef.current.active &&
+      dragRef.current.mode === 'stopline' &&
+      dragRef.current.handleT === -1 &&
+      Boolean(dragRef.current.id) &&
+      Boolean(dragRef.current.stopEnd);
+    const endRoadId = dragRef.current.id;
+    const endSide = dragRef.current.stopEnd;
     const wasNodeDrag = dragRef.current.active && dragRef.current.mode === 'node';
     dragRef.current.active = false;
+    if (wasRoadEndDrag && endRoadId && endSide && onMoveRoadEnd) {
+      const w = screenToWorld(e.clientX, e.clientY);
+      onMoveRoadEnd(endRoadId, endSide, w.x, w.z, true);
+      return;
+    }
     const skipAuto = e.ctrlKey || e.metaKey;
     if (wasNodeDrag && !skipAuto && onAutoSplitIntersections && simRef.current.network.autoIntersect !== false) {
       onAutoSplitIntersections();
     }
   };
+
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
@@ -3044,83 +3153,6 @@ export const Viewport2D: React.FC<Viewport2DProps> = ({
         );
       })()}
 
-      {/* Compact bottom-right 2D layer & zoom toolbar */}
-      <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-sm">
-        <button
-          onClick={() => setShowGrid((v) => !v)}
-          title="Toggle CAD Grid"
-          className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showGrid ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <Grid3x3 className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={() => setShowArrows((v) => !v)}
-          title="Toggle Lane Arrows"
-          className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showArrows ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <Navigation className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={() => setShowQueueBars((v) => !v)}
-          title="Toggle Queue Highlights"
-          className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showQueueBars ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <Activity className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={() => setShowLabels((v) => !v)}
-          title="Toggle LOS Labels"
-          className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showLabels ? 'bg-slate-900 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <Layers className="h-3.5 w-3.5" />
-        </button>
-        {onToggleStreetNames && (
-          <button
-            onClick={onToggleStreetNames}
-            title="Toggle Street Names"
-            className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showStreetNames ? 'bg-emerald-700 text-white' : 'hover:bg-slate-100'}`}
-          >
-            <Signpost className="h-3.5 w-3.5" />
-          </button>
-        )}
-        <button
-          onClick={() => setShowConflicts((v) => !v)}
-          title="Toggle Intersection Conflict Points"
-          className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showConflicts ? 'bg-rose-600 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <Crosshair className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={() => setShowErrors((v) => !v)}
-          title="Toggle Model Error Flags"
-          className={`flex h-7 w-7 items-center justify-center rounded text-slate-600 transition-colors ${showErrors ? 'bg-amber-600 text-white' : 'hover:bg-slate-100'}`}
-        >
-          <AlertTriangle className="h-3.5 w-3.5" />
-        </button>
-        <div className="mx-0.5 h-4 w-px bg-slate-200" />
-        <button
-          onClick={() => (camRef.current.zoom = Math.min(22, camRef.current.zoom * 1.25))}
-          title="Zoom In"
-          className="flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100"
-        >
-          <ZoomIn className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={() => (camRef.current.zoom = Math.max(0.02, camRef.current.zoom * 0.72))}
-          title="Zoom Out (to globe scale)"
-          className="flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100"
-        >
-          <ZoomOut className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={fitView}
-          title="Zoom to Project"
-          className="flex h-7 items-center gap-1 rounded px-2 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-          <span>Zoom to Project</span>
-        </button>
-      </div>
-    </div>
+          </div>
   );
 };
