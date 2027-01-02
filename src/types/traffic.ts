@@ -255,8 +255,10 @@ export interface StreetAsset {
   width?: number; // for bus_stop, parking_bay (m)
   height?: number; // optional custom height (m)
   speedLimit?: number; // posted speed for sign_speed (km/h)
-  nodeId?: string; // optional linked intersection for signal heads/masts
-  roadId?: string; // optional linked road for signal phase sync
+    nodeId?: string; // optional linked intersection for signal heads/masts
+  roadId?: string; // optional linked road for signal/stopline sync
+  linkedEnd?: 'from' | 'to'; // which end's stopline a placed Stop/Yield sign controls
+
   waitingCount?: number; // people waiting at bus stop
   mergedWithRoad?: boolean; // bus stop bay merged smoothly into curb
   taperInM?: number; // entry taper length from road edge into bus stop bay (m)
@@ -626,8 +628,10 @@ export interface TrafficNetwork {
   mapBackground?: MapBackgroundConfig;
   fleetSizeMultipliers?: Partial<Record<VehicleClassId, AgentSizeMultiplier>>;
   vehicleLengthVariance?: number; // 0..0.3 random per-vehicle length variance
-  showStreetNames?: boolean; // toggle street name labels in 2D and 3D views
+    showStreetNames?: boolean; // toggle street name labels in 2D and 3D views
   showConnectors?: boolean; // show intersection/road-join connectors (hide when running)
+  highlightedLane?: { roadId: string; dir: 'forward' | 'backward'; laneIndex: number } | null;
+
   simPhases?: SimulationPhaseConfig; // Warm-up, Analysis (4x15m), Cool-down
   fourStep?: FourStepConfig;
   connectorOverrides?: ConnectorOverride[];
@@ -805,9 +809,10 @@ export interface SimulationSnapshot {
 }
 
 export interface SelectionTarget {
-  kind: 'node' | 'road' | 'median' | 'island' | 'vehicle' | 'asset' | 'prop' | 'river' | 'connector';
-  id: string;
+  kind: 'node' | 'road' | 'median' | 'island' | 'vehicle' | 'asset' | 'prop' | 'river' | 'connector' | 'stopline';
+  id: string; // for stopline: `${roadId}:${end}` ('from' | 'to')
 }
+
 
 export interface ManualInput {
   throttle: boolean;
