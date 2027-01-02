@@ -46,7 +46,8 @@ import {
   LOS_COLORS,
   NETWORK_PRESETS,
 } from './data/presets';
-import { buildRoadGeometryMap, insertSplicePointOrdered, snapBusStopToRoad } from './engine/geometry';
+import { buildRoadGeometryMap, distanceToRoad, insertSplicePointOrdered, snapBusStopToRoad } from './engine/geometry';
+
 import { optimizeSignalPlanWebster } from './engine/hcm';
 import { detectAndSplitCrossings, splitRoadAtPoint } from './engine/analysis';
 import { downloadKML, downloadKMZ } from './engine/kmlExport';
@@ -126,9 +127,20 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [selection, setSelection] = useState<SelectionTarget | null>(null);
   const [selections, setSelections] = useState<SelectionTarget[]>([]);
-  const [globePickerOpen, setGlobePickerOpen] = useState(false);
+      const [globePickerOpen, setGlobePickerOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [saveNameInput, setSaveNameInput] = useState('');
+
+  const [topDropdown, setTopDropdown] = useState<'none' | 'driving' | 'map' | 'los' | 'layers'>('none');
+  const [showGrid2D, setShowGrid2D] = useState(true);
+  const [showArrows2D, setShowArrows2D] = useState(true);
+  const [showQueueBars2D, setShowQueueBars2D] = useState(true);
+  const [showLabels2D, setShowLabels2D] = useState(true);
+  const [showConflicts2D, setShowConflicts2D] = useState(true);
+  const [showErrors2D, setShowErrors2D] = useState(true);
   const [crossSectionRoadId, setCrossSectionRoadId] = useState<string | null>(null);
+
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [activePlaceable, setActivePlaceable] = useState<PlaceableKind>({
     category: 'asset',
@@ -360,7 +372,30 @@ export default function App() {
     };
   }, [handleUndo, handleRedo, selection, selections, setNetwork]);
 
-  const handleLoadPreset = useCallback((presetId: string) => {
+    const handleLoadPreset = useCallback((presetId: string) => {
+    if (presetId === '__restore_user_project__') {
+      try {
+        const saved = localStorage.getItem('corridorsim_user_project_backup');
+        if (saved) {
+          const parsed = JSON.parse(saved) as TrafficNetwork;
+          setNetwork(parsed);
+          simRef.current.updateNetwork(parsed, false);
+          setSelection(null);
+          setNetworkVersion((v) => v + 1);
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (!network.id.startsWith('preset-')) {
+      try {
+        localStorage.setItem('corridorsim_user_project_backup', JSON.stringify(network));
+      } catch {
+        // ignore
+      }
+    }
     const found = NETWORK_PRESETS.find((p) => p.id === presetId);
     if (!found) return;
     const next = found.create();
@@ -370,7 +405,8 @@ export default function App() {
     setSelectedVehicle(null);
     setManualVehicleId(null);
     setNetworkVersion((v) => v + 1);
-  }, []);
+  }, [network, setNetwork]);
+
 
   const handleResetSim = () => {
     simRef.current.reset();
@@ -532,20 +568,25 @@ export default function App() {
             (r.fromNodeId === toNodeId && r.toNodeId === fromNodeId),
         );
         if (exists) return prev;
-                const fromNode = prev.nodes.find((n) => n.id === fromNodeId);
+                        const fromNode = prev.nodes.find((n) => n.id === fromNodeId);
         const toNode = prev.nodes.find((n) => n.id === toNodeId);
         const geoms = buildRoadGeometryMap(prev);
-        let parentRoad: RoadSegment | undefined;
+                let parentRoad: RoadSegment | undefined;
+        let touchedOuterEdgeOnly = false;
         for (const nd of [fromNode, toNode]) {
           if (!nd || parentRoad) continue;
           for (const g of geoms.values()) {
             const info = distanceToRoad(g, nd.x, nd.z);
-            if (info.along > 2 && info.along < g.length - 2 && Math.abs(info.dist - g.halfWidthTotal) < 3.5) {
+            if (info.along > 2 && info.along < g.length - 2 && info.dist <= g.halfWidthTotal + 3.0) {
               parentRoad = g.road;
+              // Touching outer carriageway edge (> 1.4m from centerline) creates a Left-In/Left-Out (LILO) junction;
+              // touching centerline/median (<= 1.4m) creates a full 3-leg intersection (and 4-way when opposite road added)
+              touchedOuterEdgeOnly = info.dist > 1.4;
               break;
             }
           }
         }
+
         const isSlipConnection = Boolean(parentRoad && skipAutoIntersect);
         const newRoadId = `r_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
         const newRoad: RoadSegment = {
@@ -555,13 +596,12 @@ export default function App() {
           fromNodeId,
           toNodeId,
           lanesForward: 1,
-          lanesBackward: 0,
-          oneWay: 'forward',
+          lanesBackward: isSlipConnection ? 0 : 1,
+          oneWay: isSlipConnection ? 'forward' : 'none',
           laneWidth: parentRoad?.laneWidth ?? 3.5,
           speedLimitKmh: parentRoad?.speedLimitKmh ?? 50,
           surfaceTexture: parentRoad?.surfaceTexture ?? 'tarmac',
           shoulderWidth: 0,
-
           medianType: 'none',
           medianWidth: 0,
           sidewalksEnabled: false,
@@ -583,12 +623,27 @@ export default function App() {
         };
         const nextNodes = prev.nodes.map((n) => {
           if (n.id !== fromNodeId && n.id !== toNodeId) return n;
+          if (isSlipConnection) return n; // Slip lanes never create bell-mouth intersections
           const legCount = prev.roads.filter((r) => r.fromNodeId === n.id || r.toNodeId === n.id).length + 1;
-          if (n.controlType === 'external' && legCount >= 3) {
-            return { ...n, showConnectors: true, cornerStyle: 'bell_mouth' as const, tactileCurbs: false };
+          if (legCount >= 3) {
+            const nextCtrl =
+              legCount === 3 && touchedOuterEdgeOnly
+                ? ('left_in_left_out' as const)
+                : n.controlType === 'left_in_left_out' && legCount >= 4
+                  ? ('external' as const)
+                  : n.controlType;
+            return {
+              ...n,
+              controlType: nextCtrl,
+              showConnectors: true,
+              cornerStyle: 'bell_mouth' as const,
+              tactileCurbs: false,
+            };
           }
           return n;
         });
+        return { ...prev, nodes: nextNodes, roads: [...prev.roads, newRoad] };
+
 
         const nextNet: TrafficNetwork = { ...prev, nodes: nextNodes, roads: [...prev.roads, newRoad] };
         if (!skipAutoIntersect && prev.autoIntersect !== false) {
@@ -635,7 +690,7 @@ export default function App() {
           }
           return n;
         }),
-        roads: prev.roads.map((r) =>
+                roads: prev.roads.map((r) =>
           r.id === roadId && origPositions.splices.length > 0
             ? { ...r, splicePoints: origPositions.splices.map((pt) => ({ x: pt.x + dx, z: pt.z + dz })) }
             : r,
@@ -644,6 +699,81 @@ export default function App() {
     },
     [],
   );
+
+  const handleMoveRoadEnd = useCallback(
+    (roadId: string, end: 'from' | 'to', wx: number, wz: number, commitSnap = false) => {
+      setNetwork((prev) => {
+        const road = prev.roads.find((r) => r.id === roadId);
+        if (!road) return prev;
+        const targetNodeId = end === 'from' ? road.fromNodeId : road.toNodeId;
+        const targetNode = prev.nodes.find((n) => n.id === targetNodeId);
+        if (!targetNode) return prev;
+
+        const touchingRoads = prev.roads.filter(
+          (r) => r.fromNodeId === targetNodeId || r.toNodeId === targetNodeId,
+        );
+
+        const distFromNode = Math.hypot(wx - targetNode.x, wz - targetNode.z);
+        if (touchingRoads.length > 1 && distFromNode > 5.0) {
+          const detachedId = `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+          const detachedNode: IntersectionNode = {
+            id: detachedId,
+            name: `End ${prev.nodes.length + 1}`,
+            x: Math.round(wx * 2) / 2,
+            z: Math.round(wz * 2) / 2,
+            controlType: 'external',
+            cornerRadius: 7,
+          };
+          return {
+            ...prev,
+            nodes: [...prev.nodes, detachedNode],
+            roads: prev.roads.map((r) =>
+              r.id === roadId
+                ? end === 'from'
+                  ? { ...r, fromNodeId: detachedId }
+                  : { ...r, toNodeId: detachedId }
+                : r,
+            ),
+          };
+        }
+
+        if (commitSnap) {
+          const snapTarget = prev.nodes.find(
+            (n) => n.id !== targetNodeId && Math.hypot(wx - n.x, wz - n.z) <= 6.0,
+          );
+          if (snapTarget) {
+            const nextRoads = prev.roads.map((r) =>
+              r.id === roadId
+                ? end === 'from'
+                  ? { ...r, fromNodeId: snapTarget.id }
+                  : { ...r, toNodeId: snapTarget.id }
+                : r,
+            );
+            const stillUsed = nextRoads.some(
+              (r) => r.fromNodeId === targetNodeId || r.toNodeId === targetNodeId,
+            );
+            return {
+              ...prev,
+              nodes: stillUsed ? prev.nodes : prev.nodes.filter((n) => n.id !== targetNodeId),
+              roads: nextRoads,
+            };
+          }
+        }
+
+        return {
+          ...prev,
+          nodes: prev.nodes.map((n) =>
+            n.id === targetNodeId
+              ? { ...n, x: Math.round(wx * 2) / 2, z: Math.round(wz * 2) / 2 }
+              : n,
+          ),
+        };
+      }, commitSnap);
+    },
+    [setNetwork],
+  );
+
+
 
   const handleAddSlipLane = useCallback(
     (roadId?: string) => {
@@ -759,24 +889,27 @@ export default function App() {
     void downloadKMZ(network, mode, simRef.current.vehicles);
   }, [network]);
 
-  const handleAddIsland = useCallback((x: number, z: number) => {
+    const handleAddIsland = useCallback((x: number, z: number) => {
     const id = `isl_${Date.now().toString(36)}`;
     const isl: TrafficIsland = {
       id,
-      name: `Island ${Math.floor(Math.random() * 90 + 10)}`,
+      name: `Concrete Island ${Math.floor(Math.random() * 90 + 10)}`,
       type: 'channelization',
+      shape: 'triangle',
+      channelizedStyle: false,
       x,
       z,
       length: 6.5,
       width: 3.0,
       rotation: 0,
-      surface: 'landscaped',
-      hasBollards: true,
-      hasTrees: true,
+      surface: 'concrete',
+      hasBollards: false,
+      hasTrees: false,
     };
     setNetwork((prev) => ({ ...prev, islands: [...prev.islands, isl] }));
     setSelection({ kind: 'island', id });
   }, []);
+
 
   const handleAddQuickIsland = useCallback((nodeId: string, type: IslandType) => {
     setNetwork((prev) => {
@@ -895,7 +1028,7 @@ export default function App() {
             roadId = snap.roadId;
           }
         }
-        const asset: StreetAsset = {
+                const asset: StreetAsset = {
           id: `ast_${stamp}`,
           type,
           x: placeX,
@@ -927,7 +1060,9 @@ export default function App() {
                     : undefined,
           nodeId,
           roadId,
+          linkedEnd,
         };
+
         setNetwork((prev) => ({ ...prev, assets: [...(prev.assets || []), asset] }));
         setSelection({ kind: 'asset', id: asset.id });
       } else {
@@ -1175,7 +1310,7 @@ export default function App() {
         else list.push(ov);
         return { ...prev, connectorOverrides: list };
       }
-      if (target.kind === 'road') {
+            if (target.kind === 'road') {
         const nextRoads = prev.roads.filter((r) => r.id !== target.id);
         const usedNodes = new Set<string>();
         for (const r of nextRoads) {
@@ -1187,8 +1322,10 @@ export default function App() {
           roads: nextRoads,
           nodes: prev.nodes.filter((n) => usedNodes.has(n.id)),
           islands: prev.islands.filter((i) => i.id !== `isl_slip_${target.id}`),
+          highlightedLane: prev.highlightedLane?.roadId === target.id ? null : prev.highlightedLane,
         };
       }
+
       if (target.kind === 'node') {
         const nextRoads = prev.roads.filter(
           (r) => r.fromNodeId !== target.id && r.toNodeId !== target.id,
@@ -1371,17 +1508,38 @@ export default function App() {
     [],
   );
 
-  const handleExportJSON = () => {
-    const blob = new Blob([JSON.stringify(cloneNetwork(network), null, 2)], {
+      const performSaveProject = (projectName: string) => {
+    const finalName = projectName.trim() || network.name || 'My CorSim Project';
+    const named = { ...network, name: finalName };
+    setNetworkState(named);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(named));
+      if (!named.id.startsWith('preset-')) {
+        localStorage.setItem('corridorsim_user_project_backup', JSON.stringify(named));
+      }
+    } catch {
+      // ignore
+    }
+    const blob = new Blob([JSON.stringify(cloneNetwork(named), null, 2)], {
       type: 'application/json',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${network.name.toLowerCase().replace(/\s+/g, '-')}.json`;
+    a.download = `${finalName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}.json`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    setSaveModalOpen(false);
   };
+
+  const handleExportJSON = () => {
+    setSaveNameInput(network.name || 'My CorSim Project');
+    setSaveModalOpen(true);
+  };
+
+
 
   const handleImportJSON = (file: File) => {
     const reader = new FileReader();
@@ -1528,22 +1686,14 @@ export default function App() {
                   : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
               }`}
             >
-              <Redo2 className="h-3.5 w-3.5" />
+                            <Redo2 className="h-3.5 w-3.5" />
             </button>
           </div>
-
-          <button
-            onClick={() => setGlobePickerOpen(true)}
-            title="Pick World Location / Satellite Map"
-            className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50 sm:flex"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span>Map</span>
-          </button>
         </div>
 
-        {/* Zone 2: View Switcher + LHD/RHD Quick Toggle */}
-        <div className="flex items-center gap-3 overflow-hidden">
+        {/* Zone 2: View Switcher + Collapsible Driving, Map, LOS & Canvas Layers Menus */}
+
+        <div className="relative flex items-center gap-2">
           <div className="flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5">
             {([
               ['2d', '2D Plan'],
@@ -1553,7 +1703,7 @@ export default function App() {
               <button
                 key={mode}
                 onClick={() => setViewMode(mode)}
-                className={`rounded px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
                   viewMode === mode
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1564,91 +1714,232 @@ export default function App() {
             ))}
           </div>
 
-          <button
-            onClick={() => handleChangeHandedness(network.handedness === 'RHD' ? 'LHD' : 'RHD')}
-            className="hidden items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 sm:flex"
-            title="Switch between Right-Hand Drive and Left-Hand Drive"
-          >
-            <span>{network.handedness === 'RHD' ? 'RHD' : 'LHD'}</span>
-          </button>
-
-          <button
-            onClick={() =>
-              setNetwork((n) => ({
-                ...n,
-                standard: (n.standard ?? 'SADC') === 'SADC' ? 'MUTCD' : 'SADC',
-              }))
-            }
-            className="hidden items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 lg:flex"
-            title="Toggle road markings & signage standard (SADC / MUTCD)"
-          >
-            <span>{network.standard ?? 'SADC'}</span>
-          </button>
-
-          <button
-            onClick={() =>
-              setNetwork((n) => ({
-                ...n,
-                snapMode: (n.snapMode ?? 'auto') === 'auto' ? 'manual' : 'auto',
-              }))
-            }
-            className={`hidden items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors lg:flex ${
-              (network.snapMode ?? 'auto') === 'auto'
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-            title="Toggle Auto-Snap vs Manual Snap for points"
-          >
-            <Magnet className="h-3.5 w-3.5" />
-            <span>{(network.snapMode ?? 'auto') === 'auto' ? 'Snap' : 'Free'}</span>
-          </button>
-
-          <button
-            onClick={handleCycleTimeOfDay}
-            className={`hidden items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors md:flex ${
-              (network.timeOfDay ?? 'day') === 'night'
-                ? 'border-indigo-900 bg-indigo-950 text-amber-200'
-                : (network.timeOfDay ?? 'day') === 'dusk'
-                  ? 'border-amber-700 bg-slate-800 text-amber-300'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-            title="Cycle Day / Dusk / Night Mode (stars & street lights)"
-          >
-            {(network.timeOfDay ?? 'day') === 'night' ? (
-              <Moon className="h-3.5 w-3.5" />
-            ) : (network.timeOfDay ?? 'day') === 'dusk' ? (
-              <Sunset className="h-3.5 w-3.5" />
-            ) : (
-              <Sun className="h-3.5 w-3.5" />
+          {/* Collapsible Driving Rule & Standard Menu */}
+          <div className="relative">
+            <button
+              onClick={() => setTopDropdown((d) => (d === 'driving' ? 'none' : 'driving'))}
+              className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <span>{network.handedness} · {network.standard ?? 'SADC'} ▾</span>
+            </button>
+            {topDropdown === 'driving' && (
+              <div className="absolute top-9 left-0 z-50 w-56 space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs shadow-xl">
+                <div>
+                  <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Driving Rule</div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(['RHD', 'LHD'] as const).map((h) => (
+                      <button
+                        key={h}
+                        onClick={() => handleChangeHandedness(h)}
+                        className={`rounded border py-1 text-[11px] font-semibold ${
+                          network.handedness === h ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {h === 'RHD' ? 'Right-Hand' : 'Left-Hand'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-1 text-[10px] font-bold uppercase text-slate-400">Markings Standard</div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(['SADC', 'MUTCD'] as const).map((std) => (
+                      <button
+                        key={std}
+                        onClick={() => setNetwork((n) => ({ ...n, standard: std }))}
+                        className={`rounded border py-1 text-[11px] font-semibold ${
+                          (network.standard ?? 'SADC') === std ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {std}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between border-t border-slate-100 pt-2">
+                  <span className="text-[11px] text-slate-600">Point Snapping</span>
+                  <button
+                    onClick={() => setNetwork((n) => ({ ...n, snapMode: (n.snapMode ?? 'auto') === 'auto' ? 'manual' : 'auto' }))}
+                    className="rounded border border-slate-200 px-2 py-0.5 text-[10.5px] font-semibold hover:bg-slate-50"
+                  >
+                    {(network.snapMode ?? 'auto') === 'auto' ? 'Auto Snap' : 'Free'}
+                  </button>
+                </div>
+              </div>
             )}
-            <span className="capitalize">{network.timeOfDay ?? 'day'}</span>
-          </button>
+          </div>
 
-          <button
-            onClick={() => setSiteDisplayMode((m) => (m === 'off' ? 'los' : 'off'))}
-            className={`flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
-              losMode
-                ? 'border-emerald-700 bg-emerald-600 text-white shadow-sm'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-            title="Toggle Per-Lane LOS Colour Overlay (hides vehicles)"
-          >
-            <BarChart3 className="h-3.5 w-3.5" />
-            <span>LOS</span>
-          </button>
+          {/* Collapsible Background Map Menu */}
+          <div className="relative">
+            <button
+              onClick={() => setTopDropdown((d) => (d === 'map' ? 'none' : 'map'))}
+              className={`flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                network.mapBackground && network.mapBackground.provider !== 'none'
+                  ? 'border-sky-600 bg-sky-50 text-sky-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5 text-sky-600" />
+              <span>Map ▾</span>
+            </button>
+            {topDropdown === 'map' && (
+              <div className="absolute top-9 left-0 z-50 w-64 space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs shadow-xl">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Background Map</span>
+                  <button
+                    onClick={() => { setTopDropdown('none'); setGlobePickerOpen(true); }}
+                    className="rounded bg-sky-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-700"
+                  >
+                    Pick Globe
+                  </button>
+                </div>
+                <select
+                  value={network.mapBackground?.provider ?? 'none'}
+                  onChange={(e) => {
+                    const provider = e.target.value as TrafficNetwork['mapBackground'] extends infer T ? T extends { provider: infer P } ? P : never : never;
+                    setNetwork((n) => ({
+                      ...n,
+                      mapBackground: {
+                        provider,
+                        opacity: n.mapBackground?.opacity ?? 0.72,
+                        originLat: n.mapBackground?.originLat ?? -24.6541,
+                        originLng: n.mapBackground?.originLng ?? 25.9087,
+                        showIn3D: n.mapBackground?.showIn3D ?? true,
+                        laneScaleFactor: n.mapBackground?.laneScaleFactor ?? 1.0,
+                      },
+                    }));
+                  }}
+                  className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                >
+                  <option value="none">None (CAD Drafting Sheet)</option>
+                  <option value="google_satellite">Google Satellite</option>
+                  <option value="google_hybrid">Google Hybrid</option>
+                  <option value="google_roadmap">Google Roadmap</option>
+                  <option value="osm">OpenStreetMap</option>
+                  <option value="satellite">Esri Satellite</option>
+                </select>
+                {network.mapBackground && network.mapBackground.provider !== 'none' && (
+                  <>
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[10px]">
+                        <span>Opacity</span>
+                        <span>{Math.round((network.mapBackground.opacity ?? 0.72) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={network.mapBackground.opacity ?? 0.72}
+                        onChange={(e) =>
+                          setNetwork((n) => ({
+                            ...n,
+                            mapBackground: { ...n.mapBackground!, opacity: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full"
+                      />
+                    </div>
+                    <label className="flex items-center gap-1.5 text-[10.5px] text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={network.mapBackground.showIn3D !== false}
+                        onChange={(e) =>
+                          setNetwork((n) => ({
+                            ...n,
+                            mapBackground: { ...n.mapBackground!, showIn3D: e.target.checked },
+                          }))
+                        }
+                      />
+                      Show Map in 3D View
+                    </label>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
 
-          <button
-            onClick={handleToggleStreetNames}
-            className={`flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
-              showStreetNames
-                ? 'border-emerald-800 bg-emerald-700 text-white shadow-sm'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-            title="Toggle Street Name Labels in 2D and 3D Views"
-          >
-            <Signpost className="h-3.5 w-3.5" />
-            <span>Streets</span>
-          </button>
+          {/* Collapsible LOS & Site Display Modes Menu */}
+          <div className="relative">
+            <button
+              onClick={() => setTopDropdown((d) => (d === 'los' ? 'none' : 'los'))}
+              className={`flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold ${
+                losMode
+                  ? 'border-emerald-700 bg-emerald-600 text-white shadow-sm'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>LOS ▾</span>
+            </button>
+            {topDropdown === 'los' && (
+              <div className="absolute top-9 left-0 z-50 w-52 space-y-1 rounded-lg border border-slate-200 bg-white p-1.5 text-xs shadow-xl">
+                {([
+                  ['off', 'Live Vehicles (Overlay Off)'],
+                  ['los', 'Per-Lane LOS (A–F)'],
+                  ['approach', 'Approach LOS & Delay'],
+                  ['lane', 'Lane Summary (Flow|v/c|LOS)'],
+                  ['movement', 'Movement Arrows & LOS'],
+                  ['lane_flows', 'Lane Flows (veh/h)'],
+                  ['lane_util', 'Lane Utilization (%)'],
+                  ['demand_arrival', 'Demand & Arrival (vph)'],
+                ] as [SiteDisplayMode, string][]).map(([mode, lbl]) => (
+                  <button
+                    key={mode}
+                    onClick={() => { setSiteDisplayMode(mode); setTopDropdown('none'); }}
+                    className={`block w-full rounded px-2 py-1 text-left text-[11px] font-medium ${
+                      siteDisplayMode === mode ? 'bg-emerald-700 text-white' : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible Canvas Layers & View Controls (Replaces Bottom-Right Canvas Bar) */}
+          <div className="relative">
+            <button
+              onClick={() => setTopDropdown((d) => (d === 'layers' ? 'none' : 'layers'))}
+              className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Signpost className="h-3.5 w-3.5 text-emerald-700" />
+              <span>Layers ▾</span>
+            </button>
+            {topDropdown === 'layers' && (
+              <div className="absolute top-9 right-0 z-50 w-52 space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-xs shadow-xl">
+                {([
+                  ['Street Names', showStreetNames, handleToggleStreetNames],
+                  ['CAD Grid', showGrid2D, () => setShowGrid2D((v) => !v)],
+                  ['Lane Arrows', showArrows2D, () => setShowArrows2D((v) => !v)],
+                  ['Queue Highlights', showQueueBars2D, () => setShowQueueBars2D((v) => !v)],
+                  ['Intersection LOS Tags', showLabels2D, () => setShowLabels2D((v) => !v)],
+                  ['Conflict Points', showConflicts2D, () => setShowConflicts2D((v) => !v)],
+                  ['Model Audit Flags', showErrors2D, () => setShowErrors2D((v) => !v)],
+                ] as const).map(([lbl, active, toggle]) => (
+                  <label key={lbl} className="flex items-center justify-between text-[11px] text-slate-700 cursor-pointer">
+                    <span>{lbl}</span>
+                    <input type="checkbox" checked={active} onChange={toggle} />
+                  </label>
+                ))}
+                <div className="border-t border-slate-100 pt-1.5 flex gap-1">
+                  <button
+                    onClick={() => { setNetworkVersion((v) => v + 1); setTopDropdown('none'); }}
+                    className="flex-1 rounded border border-slate-200 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Zoom to Project
+                  </button>
+                  <button
+                    onClick={handleCycleTimeOfDay}
+                    className="rounded border border-slate-200 px-2 py-1 text-[10.5px] font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {(network.timeOfDay ?? 'day').toUpperCase()}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             onClick={() => {
@@ -1663,6 +1954,7 @@ export default function App() {
             <span>Colours</span>
           </button>
         </div>
+
 
         {/* Zone 3: Playback, Variable Speed & Inspector Toggle */}
         <div className="flex items-center gap-1.5 shrink-0">
@@ -1776,7 +2068,11 @@ export default function App() {
               onConnectRoad={handleConnectRoad}
               onSplitRoadAtPoint={handleSplitRoadAtPoint}
               onAutoSplitIntersections={handleSplitCrossings}
-              onMoveRoad={handleMoveRoad}
+               onMoveRoad={handleMoveRoad}
+              onMoveRoadEnd={handleMoveRoadEnd}
+              onSelectLane={(roadId, dir, laneIndex) =>
+                setNetwork((n) => ({ ...n, highlightedLane: { roadId, dir, laneIndex } }), false)
+              }
               onAddIsland={handleAddIsland}
               onCycleMedian={handleCycleMedian}
               onMoveNode={handleMoveNode}
@@ -1792,13 +2088,20 @@ export default function App() {
               onInsertSplicePoint={handleInsertSplicePoint}
               onMoveSplicePoint={handleMoveSplicePoint}
               onDeleteSplicePoint={handleDeleteSplicePoint}
-              networkVersion={networkVersion}
+                            networkVersion={networkVersion}
               losMode={losMode}
               siteDisplayMode={siteDisplayMode}
               showStreetNames={showStreetNames}
               showConnectors={showConnectors}
+              showGrid={showGrid2D}
+              showArrows={showArrows2D}
+              showQueueBars={showQueueBars2D}
+              showLabels={showLabels2D}
+              showConflicts={showConflicts2D}
+              showErrors={showErrors2D}
               onToggleStreetNames={handleToggleStreetNames}
             />
+
           )}
 
           {viewMode === '3d' && (
@@ -1841,11 +2144,16 @@ export default function App() {
                 onConnectRoad={handleConnectRoad}
                 onSplitRoadAtPoint={handleSplitRoadAtPoint}
                 onAutoSplitIntersections={handleSplitCrossings}
-                onMoveRoad={handleMoveRoad}
+                                onMoveRoad={handleMoveRoad}
+                onMoveRoadEnd={handleMoveRoadEnd}
+                onSelectLane={(roadId, dir, laneIndex) =>
+                  setNetwork((n) => ({ ...n, highlightedLane: { roadId, dir, laneIndex } }), false)
+                }
                 onAddIsland={handleAddIsland}
                 onCycleMedian={handleCycleMedian}
                 onMoveNode={handleMoveNode}
                 onMoveIsland={handleMoveIsland}
+
                 onPlaceItem={handlePlaceItem}
                 onAddRiverPoint={handleAddRiverPoint}
                 onMoveAsset={handleMoveAsset}
@@ -1878,13 +2186,20 @@ export default function App() {
                     connectorOverrides: (prev.connectorOverrides || []).filter((x) => x.nodeId !== nodeId),
                   }))
                 }
-                networkVersion={networkVersion}
+                                networkVersion={networkVersion}
                 losMode={losMode}
                 siteDisplayMode={siteDisplayMode}
                 showStreetNames={showStreetNames}
                 showConnectors={showConnectors}
+                showGrid={showGrid2D}
+                showArrows={showArrows2D}
+                showQueueBars={showQueueBars2D}
+                showLabels={showLabels2D}
+                showConflicts={showConflicts2D}
+                showErrors={showErrors2D}
                 onToggleStreetNames={handleToggleStreetNames}
               />
+
               <Viewport3D
                 simRef={simRef}
                 snapshotRef={snapshotRef}
@@ -2096,8 +2411,46 @@ export default function App() {
         )}
       </div>
 
-      <GlobeLocationPicker
+            {saveModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-sm space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xl">
+            <div className="text-sm font-bold text-slate-900">Save CorSim Project</div>
+            <p className="text-xs text-slate-500">
+              Give your project a name before saving to disk and browser storage.
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={saveNameInput}
+              onChange={(e) => setSaveNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') performSaveProject(saveNameInput);
+                if (e.key === 'Escape') setSaveModalOpen(false);
+              }}
+              placeholder="e.g. Ramotswa Main Corridor"
+              className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-900 focus:border-sky-600 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                onClick={() => setSaveModalOpen(false)}
+                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => performSaveProject(saveNameInput)}
+                className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700"
+              >
+                Save Project
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <GlobeLocationModal
         open={globePickerOpen}
+
         config={
           network.mapBackground ?? {
             provider: 'google_satellite',
