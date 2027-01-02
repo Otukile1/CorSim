@@ -179,90 +179,33 @@ export function render2DScene(
     drawRoadApron(ctx, geom, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, baySpansByRoad.get(geom.road.id) ?? []);
   }
 
-      // 4. Intersection asphalt pads & seamless 2-road join miters
+        // 4. Intersection asphalt pads (3+ legs or roundabouts; 2-road joins are handled seamlessly without grey stubs)
   for (const node of network.nodes) {
-    const touchingCount = network.roads.filter(
-      (r) => r.fromNodeId === node.id || r.toNodeId === node.id,
-    ).length;
-    if (node.controlType === 'external' && touchingCount < 2) continue;
+    if (node.controlType === 'external') continue;
     drawIntersectionPad(ctx, node, sim, opts.selection?.kind === 'node' && opts.selection.id === node.id);
   }
 
-  // 5. Road surfaces with procedural texture (tarmac / concrete / brick / gravel)
+  // 5. Road surfaces with procedural texture + gradual lane-count tapers at 2-road joins
   for (const geom of geoms.values()) {
-    drawRoadSurface(ctx, geom, opts.hoverRoadId === geom.road.id, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, isNight, baySpansByRoad.get(geom.road.id) ?? []);
+    drawRoadSurface(ctx, geom, opts.hoverRoadId === geom.road.id, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, isNight, baySpansByRoad.get(geom.road.id) ?? [], geoms);
   }
 
-  // 5a. Gradual Lane Reduction / Addition Taper Wedges (e.g. 3 lanes -> 2 lanes or 2 -> 3)
-  for (const node of network.nodes) {
-    if (node.controlType !== 'external') continue;
-    const touching = Array.from(geoms.values()).filter(
-      (g) => g.fromNode.id === node.id || g.toNode.id === node.id,
-    );
-    if (touching.length !== 2) continue;
-    const [gA, gB] = touching;
-    if (Math.abs(gA.halfWidthTotal - gB.halfWidthTotal) < 0.4) continue;
 
-    const wide = gA.halfWidthTotal > gB.halfWidthTotal ? gA : gB;
-    const narrow = wide === gA ? gB : gA;
-    const atTo = wide.toNode.id === node.id;
-    const taperLen = Math.min(28, wide.length * 0.35);
-    const d0 = atTo ? wide.length - taperLen : 0;
-    const d1 = atTo ? wide.length : taperLen;
-    const p0 = sampleRoadAt(wide, d0);
-    const p1 = sampleRoadAt(wide, d1);
-
-    const w0L = atTo ? wide.leftHalfWidth : narrow.leftHalfWidth;
-    const w0R = atTo ? wide.rightHalfWidth : narrow.rightHalfWidth;
-    const w1L = atTo ? narrow.leftHalfWidth : wide.leftHalfWidth;
-    const w1R = atTo ? narrow.rightHalfWidth : wide.rightHalfWidth;
-
-    ctx.save();
-    // 1. Mask off the square excess shoulder/lane corner with the drafting background color
-    ctx.fillStyle = isNight ? '#0a0f1d' : isDusk ? '#1f293b' : '#edf1f5';
-    ctx.beginPath();
-    ctx.moveTo(p0.x + p0.rx * (wide.rightHalfWidth + 0.6), p0.z + p0.rz * (wide.rightHalfWidth + 0.6));
-    ctx.lineTo(p1.x + p1.rx * (wide.rightHalfWidth + 0.6), p1.z + p1.rz * (wide.rightHalfWidth + 0.6));
-    ctx.lineTo(p1.x - p1.rx * (wide.leftHalfWidth + 0.6), p1.z - p1.rz * (wide.leftHalfWidth + 0.6));
-    ctx.lineTo(p0.x - p0.rx * (wide.leftHalfWidth + 0.6), p0.z - p0.rz * (wide.leftHalfWidth + 0.6));
-    ctx.closePath();
-    ctx.fill();
-
-    // 2. Draw the smooth trapezoidal asphalt taper connecting wide -> narrow
-    ctx.fillStyle = getRoadBaseColorHex(wide.road.surfaceTexture ?? 'tarmac', isNight);
-    ctx.beginPath();
-    ctx.moveTo(p0.x + p0.rx * w0R, p0.z + p0.rz * w0R);
-    ctx.lineTo(p1.x + p1.rx * w1R, p1.z + p1.rz * w1R);
-    ctx.lineTo(p1.x - p1.rx * w1L, p1.z - p1.rz * w1L);
-    ctx.lineTo(p0.x - p0.rx * w0L, p0.z - p0.rz * w0L);
-    ctx.closePath();
-    ctx.fill();
-
-    // 3. Draw crisp angled outer yellow edge lines along the taper
-    const pal = getStandardLineColors(standard);
-    ctx.strokeStyle = pal.edgeLine;
-    ctx.lineWidth = Math.max(0.22, px * 1.15);
-    ctx.beginPath();
-    ctx.moveTo(p0.x + p0.rx * (w0R - 0.2), p0.z + p0.rz * (w0R - 0.2));
-    ctx.lineTo(p1.x + p1.rx * (w1R - 0.2), p1.z + p1.rz * (w1R - 0.2));
-    ctx.moveTo(p0.x - p0.rx * (w0L - 0.2), p0.z - p0.rz * (w0L - 0.2));
-    ctx.lineTo(p1.x - p1.rx * (w1L - 0.2), p1.z - p1.rz * (w1L - 0.2));
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // 5b. Per-lane Display Fill (replaces vehicles when any display mode is active)
-
+    // 5b. Per-lane Display Fill (replaces vehicles when any display mode is active)
   if (displayMode !== 'off' && snapshot.laneLOS) {
     for (const geom of geoms.values()) {
       drawSiteDisplayOverlay2D(ctx, geom, snapshot, displayMode, px);
     }
   }
 
+  // Pass the currently selected lane (from Inspector dropdown or road click) to drawRoadMarkings
+  (ctx as unknown as { __corsimHighlightedLane?: typeof network.highlightedLane }).__corsimHighlightedLane = network.highlightedLane;
+
   // 6. Road markings (SADC/MUTCD colors, lane dashes, stop bars, crosswalks, turn arrows)
   for (const geom of geoms.values()) {
     drawRoadMarkings(ctx, geom, network.handedness, standard, opts.showArrows, px, opts.selection?.kind === 'road' && opts.selection.id === geom.road.id, hideVehicles, baySpansByRoad.get(geom.road.id) ?? []);
   }
+
 
   // 6b. Site Display Lane/Approach/Flow/Util/Demand badges on top of markings
   if (displayMode !== 'off' && snapshot.laneLOS) {
@@ -910,7 +853,7 @@ function drawRoadApron(
     if (hasSwRight) drawSidewalkSide(1, true);
   }
 
-  // Subtle paved inner shoulder tint adjacent to median edges when medianShoulder > 0
+    // Paved inner shoulder + yellow median-shoulder edge line when medianShoulder > 0
   if (geom.medianShoulder > 0.05 && geom.medianHalf > 0.1) {
     const shSlice = getRoadSliceSamples(geom, trimFrom, length - trimTo, geom.isCurved ? 3.5 : 50);
     if (shSlice.length >= 2) {
@@ -924,11 +867,60 @@ function drawRoadApron(
         for (let i = shSlice.length - 1; i >= 0; i--) ctx.lineTo(shSlice[i].x + shSlice[i].rx * sgn * b, shSlice[i].z + shSlice[i].rz * sgn * b);
         ctx.closePath();
         ctx.fill();
+
+        // Yellow edge marking separating median shoulder from inner travel lane
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = 0.22;
+        strokeRoadCurveLine(ctx, geom, trimFrom, length - trimTo, sgn * b);
       }
     }
   }
 
+
   ctx.restore();
+}
+
+function getRoadTaperedHalfWidthsAt(
+  geom: RoadGeometry,
+  d: number,
+  geoms?: Map<string, RoadGeometry>,
+): { left: number; right: number } {
+  let left = geom.leftHalfWidth;
+  let right = geom.rightHalfWidth;
+  if (!geoms) return { left, right };
+
+  const taperLen = Math.min(26, geom.length * 0.35);
+  if (taperLen < 2) return { left, right };
+
+  if (geom.fromNode.controlType === 'external' && d < taperLen) {
+    const other = Array.from(geoms.values()).find(
+      (g) => g.road.id !== geom.road.id && (g.fromNode.id === geom.fromNode.id || g.toNode.id === geom.fromNode.id),
+    );
+    if (other && Math.abs(other.halfWidthTotal - geom.halfWidthTotal) >= 0.4) {
+      const sameDir = other.toNode.id === geom.fromNode.id;
+      const targetL = sameDir ? other.leftHalfWidth : other.rightHalfWidth;
+      const targetR = sameDir ? other.rightHalfWidth : other.leftHalfWidth;
+      const u = Math.max(0, Math.min(1, d / taperLen));
+      const s = u * u * (3 - 2 * u);
+      left = targetL + (geom.leftHalfWidth - targetL) * s;
+      right = targetR + (geom.rightHalfWidth - targetR) * s;
+    }
+  }
+  if (geom.toNode.controlType === 'external' && d > geom.length - taperLen) {
+    const other = Array.from(geoms.values()).find(
+      (g) => g.road.id !== geom.road.id && (g.fromNode.id === geom.toNode.id || g.toNode.id === geom.toNode.id),
+    );
+    if (other && Math.abs(other.halfWidthTotal - geom.halfWidthTotal) >= 0.4) {
+      const sameDir = other.fromNode.id === geom.toNode.id;
+      const targetL = sameDir ? other.leftHalfWidth : other.rightHalfWidth;
+      const targetR = sameDir ? other.rightHalfWidth : other.leftHalfWidth;
+      const u = Math.max(0, Math.min(1, (geom.length - d) / taperLen));
+      const s = u * u * (3 - 2 * u);
+      left = targetL + (geom.leftHalfWidth - targetL) * s;
+      right = targetR + (geom.rightHalfWidth - targetR) * s;
+    }
+  }
+  return { left, right };
 }
 
 function drawRoadSurface(
@@ -938,6 +930,7 @@ function drawRoadSurface(
   isSelected: boolean,
   isNight = false,
   baySpans: RoadBusBaySpan[] = [],
+  geoms?: Map<string, RoadGeometry>,
 ): void {
   ctx.save();
   const texKind = geom.road.surfaceTexture ?? 'tarmac';
@@ -947,27 +940,21 @@ function drawRoadSurface(
     : isHovered
       ? '#3d4a5e'
       : getRoadBaseColorHex(texKind, isNight);
-    // Detect gradual lane-count taper at fromNode or toNode when joined end-to-end with a narrower road
-  const computeEndTaper = (node: IntersectionNode, currentHalf: number): number => {
-    const touching = Array.from(geom.road ? [geom] : []);
-    void touching;
-    if (node.controlType !== 'external') return currentHalf;
-    return currentHalf;
-  };
-  void computeEndTaper;
-  const slice = getRoadSliceSamplesWithBays(geom, 0, geom.length, geom.isCurved ? 3.5 : 50, baySpans);
+  const slice = getRoadSliceSamplesWithBays(geom, 0, geom.length, 3.0, baySpans);
   if (slice.length >= 2) {
     ctx.fillStyle = pat || fallback;
     ctx.beginPath();
-    const r0 = geom.rightHalfWidth + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, 1, slice[0].d) : 0);
-
+    const w0 = getRoadTaperedHalfWidthsAt(geom, slice[0].d, geoms);
+    const r0 = w0.right + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, 1, slice[0].d) : 0);
     ctx.moveTo(slice[0].x + slice[0].rx * r0, slice[0].z + slice[0].rz * r0);
     for (let i = 1; i < slice.length; i++) {
-      const ri = geom.rightHalfWidth + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, 1, slice[i].d) : 0);
+      const wi = getRoadTaperedHalfWidthsAt(geom, slice[i].d, geoms);
+      const ri = wi.right + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, 1, slice[i].d) : 0);
       ctx.lineTo(slice[i].x + slice[i].rx * ri, slice[i].z + slice[i].rz * ri);
     }
     for (let i = slice.length - 1; i >= 0; i--) {
-      const li = -(geom.leftHalfWidth + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, -1, slice[i].d) : 0));
+      const wi = getRoadTaperedHalfWidthsAt(geom, slice[i].d, geoms);
+      const li = -(wi.left + (baySpans.length > 0 ? getBusBayExtraAt(baySpans, -1, slice[i].d) : 0));
       ctx.lineTo(slice[i].x + slice[i].rx * li, slice[i].z + slice[i].rz * li);
     }
     ctx.closePath();
@@ -975,6 +962,7 @@ function drawRoadSurface(
   }
   ctx.restore();
 }
+
 
 function flowIntensityColor(flow: number): string {
   const t = Math.max(0, Math.min(1, flow / 900));
@@ -1295,10 +1283,13 @@ function drawIntersectionPad(
       ctx.stroke();
     }
 
-    // 5. Painted white channelizing edge line wrapping cleanly around each bell-mouth return
-    ctx.strokeStyle = 'rgba(255,255,255,0.68)';
-    ctx.lineWidth = 0.22;
-    for (const c of asphaltContour.corners) {
+        // 5. Outer yellow edge marking following the exact radius of the bell-mouth return
+    const edgePalette = getStandardLineColors(sim.network.standard ?? 'SADC');
+    const bellEdgeContour = computeBellMouthContour(node, sim.geoms.values(), -0.2, 14) ?? asphaltContour;
+    ctx.strokeStyle = edgePalette.edgeLine;
+    ctx.globalAlpha = 0.92;
+    ctx.lineWidth = 0.24;
+    for (const c of bellEdgeContour.corners) {
       if (c.isStraight || c.points.length < 2) continue;
       ctx.beginPath();
       ctx.moveTo(c.points[0].x, c.points[0].z);
@@ -1307,6 +1298,8 @@ function drawIntersectionPad(
       }
       ctx.stroke();
     }
+    ctx.globalAlpha = 1;
+
 
     // 6. Tactile drop-curb pedestrian warning ramps (warm buff paving at curved bell-mouth noses)
     if (node.tactileCurbs !== false) {
@@ -1558,41 +1551,50 @@ function drawRoadMarkings(
       }
     }
 
-        const edgeInset = (road.shoulderWidth ?? 0) > 0 ? 0 : 0.2;
+            // Pull yellow edge lines back to the bell-mouth tangent point so they never encroach into the intersection
+    const bellTrimFrom = fromNode.controlType !== 'external' && fromNode.controlType !== 'roundabout' ? 2.2 : 0;
+    const bellTrimTo = toNode.controlType !== 'external' && toNode.controlType !== 'roundabout' ? 2.2 : 0;
+    const lineStartD = Math.min(endD, startD + bellTrimFrom);
+    const lineEndD = Math.max(lineStartD, endD - bellTrimTo);
+
+    const edgeInset = (road.shoulderWidth ?? 0) > 0 ? 0 : 0.2;
     const outerLat = roadLaneLat(geom, dir, Math.max(0.2, layout.totalWidth - edgeInset));
     const outerSide: 1 | -1 = outerLat >= 0 ? 1 : -1;
     ctx.strokeStyle = palette.edgeLine;
-    ctx.globalAlpha = standard === 'SADC' ? 0.9 : 0.72;
+    ctx.globalAlpha = standard === 'SADC' ? 0.92 : 0.78;
     ctx.lineWidth = Math.max(0.22, px * 1.15);
     if (baySpans.length > 0) {
       strokeRoadVariableCurveLine(
         ctx,
         geom,
-        startD,
-        endD,
+        lineStartD,
+        lineEndD,
         baySpans,
         (d) => outerLat + outerSide * getBusBayExtraAt(baySpans, outerSide, d),
       );
     } else {
-      strokeRoadCurveLine(ctx, geom, startD, endD, outerLat);
+      strokeRoadCurveLine(ctx, geom, lineStartD, lineEndD, outerLat);
     }
-    if (isOneWaySingle) {
-      const innerEdgeLat = roadLaneLat(geom, dir, 0);
+
+    // Inner yellow edge line on median side (or opposite edge on one-way roads)
+    if (isOneWaySingle || road.medianType !== 'none') {
+      const innerEdgeLat = roadLaneLat(geom, dir, isOneWaySingle ? 0.2 : 0.05);
       const innerSide: 1 | -1 = innerEdgeLat >= 0 ? 1 : -1;
       if (baySpans.length > 0) {
         strokeRoadVariableCurveLine(
           ctx,
           geom,
-          startD,
-          endD,
+          lineStartD,
+          lineEndD,
           baySpans,
           (d) => innerEdgeLat + innerSide * getBusBayExtraAt(baySpans, innerSide, d),
         );
       } else {
-        strokeRoadCurveLine(ctx, geom, startD, endD, innerEdgeLat);
+        strokeRoadCurveLine(ctx, geom, lineStartD, lineEndD, innerEdgeLat);
       }
     }
     ctx.globalAlpha = 1;
+
 
     // Dashed separation / merge line connecting each bus bay mouth to the adjacent main-road lane
     if (baySpans.length > 0) {
@@ -1737,7 +1739,7 @@ function drawRoadMarkings(
         }
       }
       // Tactile wheelchair curb ramps at both ends of pedestrian crossing
-      if (road.pedestrianRamps !== false) {
+      if (road.pedestrianRamps !== true) {
         for (const sgn of [-1, 1]) {
           const edgeD = sgn === 1 ? geom.rightHalfWidth : geom.leftHalfWidth;
           const rLat = sgn * (edgeD + 0.9);
@@ -1811,10 +1813,55 @@ function drawRoadMarkings(
     }
   };
 
+    // Yellow highlight overlay on the lane selected in Per-Lane Configuration (or clicked on road)
+  const hl = geom.road ? undefined : undefined;
+  void hl;
+  const netHl = (ctx as unknown as { __corsimHighlightedLane?: { roadId: string; dir: 'forward' | 'backward'; laneIndex: number } | null }).__corsimHighlightedLane;
+  if (netHl && netHl.roadId === road.id) {
+    const hlLayout = getRoadLaneLayout(road, netHl.dir);
+    const entry = hlLayout.entries[netHl.laneIndex];
+    if (entry) {
+      const innerLat = roadLaneLat(geom, netHl.dir, entry.innerEdge + 0.06);
+      const outerLat = roadLaneLat(geom, netHl.dir, entry.outerEdge - 0.06);
+      const slice = getRoadSliceSamples(geom, startD, endD, geom.isCurved ? 3.5 : 50);
+      if (slice.length >= 2) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.34)';
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = Math.max(0.24, px * 1.4);
+        ctx.beginPath();
+        ctx.moveTo(slice[0].x + slice[0].rx * innerLat, slice[0].z + slice[0].rz * innerLat);
+        for (let i = 1; i < slice.length; i++) ctx.lineTo(slice[i].x + slice[i].rx * innerLat, slice[i].z + slice[i].rz * innerLat);
+        for (let i = slice.length - 1; i >= 0; i--) ctx.lineTo(slice[i].x + slice[i].rx * outerLat, slice[i].z + slice[i].rz * outerLat);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // Draggable end-of-road handles (unsnap when pulled away, re-snap when brought near another road end)
+  if (isRoadSelected) {
+    const hr = Math.max(1.15, px * 5.2);
+    for (const endNode of [fromNode, toNode]) {
+      ctx.save();
+      ctx.fillStyle = '#10b981';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(0.28, px * 1.6);
+      ctx.beginPath();
+      ctx.arc(endNode.x, endNode.z, hr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   drawEndControls('to');
   drawEndControls('from');
   ctx.restore();
 }
+
 
 function drawTurnArrow(
   ctx: CanvasRenderingContext2D,
@@ -2591,15 +2638,12 @@ function drawControlIndicators(
         ctx.stroke();
       }
       ctx.restore();
-    } else {
+        } else {
       const explicitPri = node.legPriorities?.[geom.road.id];
-      const showStop =
-        explicitPri === 'stop' ||
-        (!explicitPri && (node.controlType === 'awsc' || (node.controlType === 'twsc' && node.majorRoadId !== geom.road.id)));
-      const showYield =
-        explicitPri === 'yield' ||
-        (!explicitPri && node.controlType === 'yield' && node.majorRoadId !== geom.road.id);
+      const showStop = explicitPri === 'stop';
+      const showYield = explicitPri === 'yield';
       if (showStop) {
+
         ctx.save();
         ctx.translate(sxSig, szSig);
         ctx.fillStyle = '#dc2626';
@@ -3054,14 +3098,30 @@ function drawEnvProp2D(
     ctx.fill();
     ctx.restore();
 
-    traceContour2D(ctx, pts);
+        traceContour2D(ctx, pts);
     ctx.fillStyle = prop.color || meta.color;
     ctx.fill();
     ctx.strokeStyle = isSelected ? '#2563eb' : meta.roofColor;
     ctx.lineWidth = isSelected ? Math.max(0.5, px * 2.2) : Math.max(0.24, px * 1.2);
     ctx.stroke();
 
+    // Crisp architectural windows along walls & recessed entrance door on front edge
+    const winStep = 2.6;
+    ctx.fillStyle = '#38bdf8';
+    for (let wx = -dims.width * 0.38; wx <= dims.width * 0.38; wx += winStep) {
+      ctx.fillRect(wx - 0.55, -dims.depth * 0.5 - 0.12, 1.1, 0.24);
+      if (Math.abs(wx) > 1.4) {
+        ctx.fillRect(wx - 0.55, dims.depth * 0.5 - 0.12, 1.1, 0.24);
+      }
+    }
+    // Front entrance door + threshold step
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(-0.85, dims.depth * 0.5 - 0.18, 1.7, 0.36);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-1.1, dims.depth * 0.5 + 0.18, 2.2, 0.45);
+
     // Architectural roof/plan cues
+
     if (prop.type === 'filling_station') {
       ctx.fillStyle = meta.roofColor;
       ctx.fillRect(-dims.width * 0.42, -dims.depth * 0.18, dims.width * 0.62, dims.depth * 0.56);
